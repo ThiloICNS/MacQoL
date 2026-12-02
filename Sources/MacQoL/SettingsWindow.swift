@@ -34,12 +34,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if !NSApp.isActive {
             appToReactivate = NSWorkspace.shared.frontmostApplication
         }
-        if #available(macOS 14.0, *) {
-            NSApp.activate()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        // The system may hold back an accessory app's activation (then the window opened behind other
+        // apps' windows and took a second click): ask for it, and bring the window up regardless.
+        NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
     }
 
     /// Builds the window. Separate from `show` so tests can create it offscreen.

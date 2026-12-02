@@ -294,15 +294,30 @@ final class AccessibilityHelper {
         let attribute = "AXEnhancedUserInterface" as CFString
         var value: CFTypeRef?
         let probe = AXUIElementCopyAttributeValue(app, attribute, &value)
-        guard probe != .cannotComplete else { return }
+        if probe == .cannotComplete {
+            if patient {
+                // A window command waited the full timeout: the app is hung, and every frame call would wait again
+                Log.windows.notice("Skipped a window change: \(appName(pid), privacy: .public) didn't answer within \(windowCommandTimeout) s")
+                return
+            }
+            // Mid-drag the wait is short, and an app running its own window drag is busy rather than hung
+            Log.windows.notice("\(appName(pid), privacy: .public) was slow to answer during a drag; sending the window change anyway")
+            body()
+            return
+        }
         let wasOn = probe == .success && (value as? Bool) == true
         if wasOn {
+            Log.windows.debug("\(appName(pid), privacy: .public) has AXEnhancedUserInterface on; switched off for the window change")
             AXUIElementSetAttributeValue(app, attribute, kCFBooleanFalse)
         }
         body()
         if wasOn {
             AXUIElementSetAttributeValue(app, attribute, kCFBooleanTrue)
         }
+    }
+
+    private static func appName(_ pid: pid_t) -> String {
+        NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "pid \(pid)"
     }
 
     /// The newest settle check per window, so an older check never re-applies a superseded frame.
@@ -322,6 +337,7 @@ final class AccessibilityHelper {
             // A mouse button is down: the user is already dragging or resizing this (or another) window
             guard NSEvent.pressedMouseButtons == 0 else { return }
             if let actual = frame(of: window), !isApproximatelyEqual(actual, target, tolerance: 4) {
+                Log.windows.notice("Window frame didn't take (wanted \(Int(target.width))×\(Int(target.height)), got \(Int(actual.width))×\(Int(actual.height))); applying it again")
                 applyFrame(target, to: window, patient: true)
             }
         }
@@ -339,13 +355,37 @@ final class AccessibilityHelper {
     // MARK: - Maximize / Restore / Snap / Center / Multi-Monitor
 
     private static func windowKey(for window: AXUIElement) -> String {
-        var winID: CGWindowID = 0
-        if _AXUIElementGetWindow(window, &winID) == .success, winID != 0 {
+        if let winID = windowID(of: window) {
             return "wid:\(winID)"
         }
         var pid: pid_t = 0
         AXUIElementGetPid(window, &pid)
         return "ax:\(pid):\(CFHash(window))"
+    }
+
+    /// The window server's ID for the window, if the app exposes it.
+    static func windowID(of window: AXUIElement) -> CGWindowID? {
+        var winID: CGWindowID = 0
+        guard _AXUIElementGetWindow(window, &winID) == .success, winID != 0 else { return nil }
+        return winID
+    }
+
+    /// Where the window server has the window right now (Quartz coordinates, like Accessibility frames).
+    /// The Accessibility frame comes from the app and lags behind during a title bar drag; this is live,
+    /// and it doesn't wait on the app at all. Bounds need no Screen Recording permission.
+    static func serverFrame(ofWindowID windowID: CGWindowID) -> CGRect? {
+        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
+              let bounds = list.first?[kCGWindowBounds as String] as? NSDictionary else {
+            return nil
+        }
+        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+    }
+
+    /// For log messages: the bundle ID of the app that owns `element`.
+    static func appName(of element: AXUIElement) -> String {
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
+        return appName(pid)
     }
 
     static func handleScreenConfigurationChanged() {
@@ -492,6 +532,7 @@ final class AccessibilityHelper {
         let key = windowKey(for: window)
         guard let rawSaved = savedStates[key]?.originalFrame,
               let screen = screen(containingQuartzPoint: currentCursor) else {
+            Log.windows.debug("Window drag in \(appName(of: window), privacy: .public): no saved size to restore")
             return nil
         }
 
@@ -516,7 +557,25 @@ final class AccessibilityHelper {
         savedStates.removeValue(forKey: key)
         // Mid-drag, inside the event tap: no settle check (it would fight the drag)
         setFrame(restored, of: window, settle: false)
+        logUnsnapOutcome(of: window, wanted: restored)
         return restored
+    }
+
+    /// Records whether the app took the unsnap size. Apps that run their own window drag (Firefox, Chromium)
+    /// may not honour a resize while the drag is in progress.
+    private static func logUnsnapOutcome(of window: AXUIElement, wanted: CGRect) {
+        var pid: pid_t = 0
+        AXUIElementGetPid(window, &pid)
+        let app = appName(pid)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let actual = frame(of: window)
+            let size = actual.map { "\(Int($0.width))×\(Int($0.height))" } ?? "unknown (no answer)"
+            if let actual, abs(actual.width - wanted.width) <= 4, abs(actual.height - wanted.height) <= 4 {
+                Log.windows.debug("Unsnap on drag in \(app, privacy: .public): window is \(size, privacy: .public) as wanted")
+            } else {
+                Log.windows.notice("Unsnap on drag in \(app, privacy: .public) didn't fully take: wanted \(Int(wanted.width))×\(Int(wanted.height)), window is \(size, privacy: .public) 0.3 s later")
+            }
+        }
     }
 
     static func snap(window: AXUIElement, to zone: SnapZone, on screen: NSScreen, originalFrame: CGRect?) {

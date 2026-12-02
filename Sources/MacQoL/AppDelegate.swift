@@ -356,7 +356,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openSettings() {
-        SettingsWindowController.shared.show(registry: HotkeyManager.shared)
+        // Once the status menu has fully closed, so its dismissal can't push the new window back
+        DispatchQueue.main.async {
+            SettingsWindowController.shared.show(registry: HotkeyManager.shared)
+        }
     }
 
     @objc private func togglePause() {

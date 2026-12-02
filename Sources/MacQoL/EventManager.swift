@@ -29,6 +29,9 @@ final class EventManager {
     // Titlebar drag-to-snap state
     private var trackedWindow: AXUIElement?
     private var initialWindowFrame: CGRect?
+    /// The window server's ID and frame for the tracked window at mouse-down, to spot it moving
+    private var trackedWindowID: CGWindowID?
+    private var initialServerFrame: CGRect?
     private var mouseDownPoint: CGPoint = .zero
     private var isConfirmedWindowDrag = false
     private var activeSnap: (SnapZone, NSScreen)?
@@ -418,6 +421,8 @@ final class EventManager {
                 if relY >= 0 && relY <= 64 {
                     trackedWindow = window
                     initialWindowFrame = winFrame
+                    trackedWindowID = AccessibilityHelper.windowID(of: window)
+                    initialServerFrame = trackedWindowID.flatMap { AccessibilityHelper.serverFrame(ofWindowID: $0) }
                     mouseDownPoint = loc
                     lastDragCheckTime = CFAbsoluteTimeGetCurrent()
                 }
@@ -456,15 +461,27 @@ final class EventManager {
             guard now - lastDragCheckTime >= 0.025 else { return false }
             lastDragCheckTime = now
 
-            guard let currentFrame = AccessibilityHelper.frame(of: window) else {
+            // Prefer the window server's live frame: the Accessibility frame comes from the app and lags
+            // behind during a title bar drag, so the window used to look unmoved until MacQoL gave up
+            let before: CGRect
+            let current: CGRect
+            if let id = trackedWindowID, let start = initialServerFrame,
+               let live = AccessibilityHelper.serverFrame(ofWindowID: id) {
+                before = start
+                current = live
+            } else if let axFrame = AccessibilityHelper.frame(of: window) {
+                before = initialFrame
+                current = axFrame
+            } else {
+                Log.windows.notice("Stopped following a window drag in \(AccessibilityHelper.appName(of: window), privacy: .public): it didn't report its window frame in time")
                 resetDragState()
                 return false
             }
 
-            let moved = abs(currentFrame.origin.x - initialFrame.origin.x) > 2 ||
-                        abs(currentFrame.origin.y - initialFrame.origin.y) > 2
-            let resized = abs(currentFrame.size.width - initialFrame.size.width) > 2 ||
-                          abs(currentFrame.size.height - initialFrame.size.height) > 2
+            let moved = abs(current.origin.x - before.origin.x) > 2 ||
+                        abs(current.origin.y - before.origin.y) > 2
+            let resized = abs(current.size.width - before.size.width) > 2 ||
+                          abs(current.size.height - before.size.height) > 2
 
             if moved && !resized {
                 isConfirmedWindowDrag = true
@@ -480,7 +497,11 @@ final class EventManager {
                         initialWindowFrame = restored
                     }
                 }
-            } else if resized || mouseDist > 28 {
+            } else if resized || mouseDist > 150 {
+                if !resized {
+                    // Not a window drag after all (e.g. a tab or a text selection in the title bar area)
+                    Log.windows.debug("Stopped following a drag in \(AccessibilityHelper.appName(of: window), privacy: .public): the window didn't move after \(Int(mouseDist)) pt of mouse travel")
+                }
                 resetDragState()
                 return false
             } else {
@@ -529,6 +550,8 @@ final class EventManager {
     private func resetDragState() {
         trackedWindow = nil
         initialWindowFrame = nil
+        trackedWindowID = nil
+        initialServerFrame = nil
         isConfirmedWindowDrag = false
         if activeSnap != nil {
             activeSnap = nil
