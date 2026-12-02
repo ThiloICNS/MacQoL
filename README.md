@@ -41,6 +41,10 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 - **Accessibility:** needed for the mouse and window features and for shortcuts that act on other apps (pasting, moving windows); those shortcuts stay inactive until it's granted, so their keys reach your apps unchanged. MacQoL only watches mouse events; it never sees what you type, because shortcuts are registered as system hot keys.
 - **Screen Recording:** OCR and pins capture the screen with macOS's `screencapture` tool. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
 
+## Requirements
+- macOS 13 Ventura or later.
+- Xcode 15 or later, or just its Command Line Tools (Swift 5.9 or later). To install the tools: `xcode-select --install`.
+
 ## Build & Install
 Once, so macOS keeps MacQoL's permissions across rebuilds:
 ```bash
@@ -57,3 +61,8 @@ open /Applications/MacQoL.app
 `create-signing-cert.sh` adds a self-signed code-signing certificate, "MacQoL Local Signing", to your login keychain, and `build.sh` signs with it whenever it's there. It only works on your Mac; it can't be used to distribute the app. The first build after creating it may ask whether `codesign` may use the key: choose **Always Allow**.
 
 Without the certificate, builds are ad-hoc signed. macOS then treats every rebuild as a new app, so after each install you have to remove MacQoL under **Privacy & Security → Accessibility** and add it again. Switching to the certificate needs that one last time.
+
+## Troubleshooting
+- **`Invalid manifest` with `Undefined symbols … PackageDescription.Package.__allocating_init`:** the Swift toolchain on that Mac is broken, not MacQoL. Its compiler and its package library come from different versions (often after an interrupted update), so every Swift package fails to build there. Point the command line at Xcode with `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`, or reinstall the Command Line Tools: `sudo rm -rf /Library/Developer/CommandLineTools`, then `xcode-select --install`. To check, build an empty package (`swift package init --type executable && swift build` in an empty folder): it fails the same way.
+- **MacQoL asks for Accessibility after every build:** run `./scripts/create-signing-cert.sh` once (see above).
+- **A new build doesn't seem to take effect:** quit MacQoL before copying it to /Applications. If it's still running, `open` only brings the old copy to the front, and copying over a running app can get it killed.
