@@ -42,10 +42,18 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 - **Screen Recording:** OCR and pins capture the screen with macOS's `screencapture` tool. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
 
 ## Build & Install
+Once, so macOS keeps MacQoL's permissions across rebuilds:
+```bash
+./scripts/create-signing-cert.sh
+```
+
+Then for each build (quit MacQoL first):
 ```bash
 ./build.sh
 cp -R dist/MacQoL.app /Applications/
 open /Applications/MacQoL.app
 ```
 
-The build is ad-hoc signed, so macOS treats every rebuild as a new app: after installing a new build, remove MacQoL under **Privacy & Security → Accessibility** and add it again.
+`create-signing-cert.sh` adds a self-signed code-signing certificate, "MacQoL Local Signing", to your login keychain, and `build.sh` signs with it whenever it's there. It only works on your Mac; it can't be used to distribute the app. The first build after creating it may ask whether `codesign` may use the key: choose **Always Allow**.
+
+Without the certificate, builds are ad-hoc signed. macOS then treats every rebuild as a new app, so after each install you have to remove MacQoL under **Privacy & Security → Accessibility** and add it again. Switching to the certificate needs that one last time.
