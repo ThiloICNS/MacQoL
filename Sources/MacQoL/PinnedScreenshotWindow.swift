@@ -1,0 +1,245 @@
+import Cocoa
+
+private final class PinContentView: NSView {
+    var onScroll: ((NSEvent) -> Void)?
+    var onDoubleClick: (() -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
+
+    private var trackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChanged?(false)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            onDoubleClick?()
+            return
+        }
+        window?.performDrag(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        onScroll?(event)
+    }
+}
+
+final class PinnedScreenshotWindow: NSObject {
+    let id = UUID()
+    private let panel: NSPanel
+    private let image: NSImage
+    private let originalPointSize: CGSize
+    private var currentScale: CGFloat = 1.0
+    private var closeButton: NSButton!
+
+    var onClose: ((UUID) -> Void)?
+    var onCloseAll: (() -> Void)?
+    var onExtractOCR: ((NSImage) -> Void)?
+
+    init(image: NSImage, initialAppKitOrigin: CGPoint?, pointSize: CGSize) {
+        self.image = image
+        self.originalPointSize = pointSize
+
+        let startOrigin: CGPoint
+        if let origin = initialAppKitOrigin {
+            startOrigin = origin
+        } else {
+            let mouse = NSEvent.mouseLocation
+            startOrigin = CGPoint(x: floor(mouse.x - pointSize.width / 2), y: floor(mouse.y - pointSize.height / 2))
+        }
+
+        let rect = NSRect(origin: startOrigin, size: pointSize)
+        panel = NSPanel(
+            contentRect: rect,
+            styleMask: [.nonactivatingPanel, .borderless],
+            backing: .buffered,
+            defer: false
+        )
+        super.init()
+
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+        let root = PinContentView(frame: NSRect(origin: .zero, size: pointSize))
+        root.wantsLayer = true
+        root.layer?.cornerRadius = 8
+        root.layer?.masksToBounds = true
+        root.layer?.borderWidth = 1.5
+        root.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.75).cgColor
+        root.autoresizingMask = [.width, .height]
+
+        let imgView = NSImageView(frame: root.bounds)
+        imgView.image = image
+        imgView.imageScaling = .scaleAxesIndependently
+        imgView.autoresizingMask = [.width, .height]
+        root.addSubview(imgView)
+
+        closeButton = NSButton(frame: NSRect(x: pointSize.width - 28, y: pointSize.height - 28, width: 22, height: 22))
+        closeButton.bezelStyle = .circular
+        closeButton.isBordered = false
+        closeButton.wantsLayer = true
+        closeButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        closeButton.layer?.cornerRadius = 11
+        if let xImg = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close") {
+            closeButton.image = xImg
+            closeButton.contentTintColor = .white
+        } else {
+            closeButton.title = "×"
+        }
+        closeButton.target = self
+        closeButton.action = #selector(closeSelf)
+        closeButton.autoresizingMask = [.minXMargin, .minYMargin]
+        closeButton.alphaValue = 0
+        root.addSubview(closeButton)
+
+        root.onDoubleClick = { [weak self] in
+            self?.closeSelf()
+        }
+        root.onHoverChanged = { [weak self] hovering in
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                self?.closeButton.animator().alphaValue = hovering ? 1.0 : 0.0
+            }
+        }
+        root.onScroll = { [weak self] event in
+            self?.handleScroll(event)
+        }
+
+        root.menu = buildContextMenu()
+        panel.contentView = root
+    }
+
+    func show() {
+        panel.orderFrontRegardless()
+    }
+
+    @objc func closeSelf() {
+        panel.orderOut(nil)
+        onClose?(id)
+    }
+
+    // MARK: - Zoom & Opacity via Scroll
+
+    private func handleScroll(_ event: NSEvent) {
+        let delta = event.scrollingDeltaY
+        guard abs(delta) > 0.01 else { return }
+
+        // Hold Option (⌥) + Scroll to adjust opacity
+        if event.modifierFlags.contains(.option) {
+            let step = delta * (event.hasPreciseScrollingDeltas ? 0.004 : 0.04)
+            panel.alphaValue = max(0.25, min(1.0, panel.alphaValue + step))
+            return
+        }
+
+        // Scroll to resize around center
+        let factor = event.hasPreciseScrollingDeltas ? (1.0 + delta * 0.004) : (1.0 + delta * 0.04)
+        let newScale = max(0.30, min(3.5, currentScale * factor))
+        applyScale(newScale)
+    }
+
+    private func applyScale(_ scale: CGFloat) {
+        currentScale = scale
+        let oldFrame = panel.frame
+        let newW = round(originalPointSize.width * scale)
+        let newH = round(originalPointSize.height * scale)
+        let newFrame = NSRect(
+            x: round(oldFrame.midX - newW / 2.0),
+            y: round(oldFrame.midY - newH / 2.0),
+            width: newW,
+            height: newH
+        )
+        panel.setFrame(newFrame, display: true)
+    }
+
+    // MARK: - Context Menu
+
+    private func buildContextMenu() -> NSMenu {
+        let menu = NSMenu()
+
+        let copyImg = NSMenuItem(title: "Copy Image", action: #selector(copyImage), keyEquivalent: "")
+        copyImg.target = self
+        menu.addItem(copyImg)
+
+        let ocrItem = NSMenuItem(title: "Extract Text (OCR)", action: #selector(extractOCR), keyEquivalent: "")
+        ocrItem.target = self
+        menu.addItem(ocrItem)
+
+        menu.addItem(.separator())
+
+        let resetSize = NSMenuItem(title: "Reset Size (100%)", action: #selector(resetScale), keyEquivalent: "")
+        resetSize.target = self
+        menu.addItem(resetSize)
+
+        let opacityMenu = NSMenu()
+        for pct in [100, 75, 50, 30] {
+            let item = NSMenuItem(title: "\(pct)%", action: #selector(setOpacityPreset(_:)), keyEquivalent: "")
+            item.tag = pct
+            item.target = self
+            opacityMenu.addItem(item)
+        }
+        let opacityParent = NSMenuItem(title: "Opacity (⌥+Scroll)", action: nil, keyEquivalent: "")
+        opacityParent.submenu = opacityMenu
+        menu.addItem(opacityParent)
+
+        menu.addItem(.separator())
+
+        let closeItem = NSMenuItem(title: "Close Pin", action: #selector(closeSelf), keyEquivalent: "")
+        closeItem.target = self
+        menu.addItem(closeItem)
+
+        let closeAllItem = NSMenuItem(title: "Close All Pins", action: #selector(closeAllPins), keyEquivalent: "")
+        closeAllItem.target = self
+        menu.addItem(closeAllItem)
+
+        return menu
+    }
+
+    @objc private func copyImage() {
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(png, forType: .png)
+        HUDToast.shared.show("✓ Pin copied to clipboard")
+    }
+
+    @objc private func extractOCR() {
+        onExtractOCR?(image)
+    }
+
+    @objc private func resetScale() {
+        panel.alphaValue = 1.0
+        applyScale(1.0)
+    }
+
+    @objc private func setOpacityPreset(_ sender: NSMenuItem) {
+        panel.alphaValue = CGFloat(sender.tag) / 100.0
+    }
+
+    @objc private func closeAllPins() {
+        onCloseAll?()
+    }
+}
