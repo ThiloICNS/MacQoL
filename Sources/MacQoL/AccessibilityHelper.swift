@@ -5,7 +5,17 @@ import ApplicationServices
 private func _AXUIElementGetWindow(_ element: AXUIElement, _ outWindowID: UnsafeMutablePointer<CGWindowID>) -> AXError
 
 final class AccessibilityHelper {
-    static let systemWide = AXUIElementCreateSystemWide()
+    /// All Accessibility work starts from this element, so creating it also caps how long a single
+    /// Accessibility call may block. Per AXUIElement.h, a timeout set on the system-wide element applies
+    /// to the whole process. Many calls run inside the event tap: without a cap, a hung app under the
+    /// cursor would stall mouse input system-wide while MacQoL waits for it.
+    /// 0.25 s is a judgement call: long enough for slow-but-alive apps, short enough that a hung app
+    /// costs a brief hitch per click instead of a freeze.
+    static let systemWide: AXUIElement = {
+        let element = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        return element
+    }()
 
     private struct SavedWindowState {
         var originalFrame: CGRect
@@ -233,11 +243,83 @@ final class AccessibilityHelper {
         }
     }
 
-    static func setFrame(_ rect: CGRect, of window: AXUIElement) {
-        // Reliable macOS AX pattern: set position -> set size -> set position
-        setPosition(rect.origin, of: window)
-        setSize(rect.size, of: window)
-        setPosition(rect.origin, of: window)
+    /// Moves and resizes `window`.
+    ///
+    /// Window commands (shortcuts, double-click, snapping on drop) use `settle: true`: they get a longer
+    /// Accessibility timeout than the event tap's hit-tests, and the frame is checked again shortly after
+    /// and applied once more if the app hadn't taken it (some apps, e.g. Firefox, resize asynchronously).
+    /// Calls made mid-drag, inside the event tap, pass `false` to stay quick.
+    static func setFrame(_ rect: CGRect, of window: AXUIElement, settle: Bool = true) {
+        if settle {
+            AXUIElementSetMessagingTimeout(window, 1.0)
+        } else {
+            // A drag has taken over this window: drop any pending settle check so it can't pull it back
+            latestSettleCheck.removeValue(forKey: windowKey(for: window))
+        }
+        applyFrame(rect, to: window)
+        if settle {
+            scheduleSettleCheck(for: rect, of: window)
+        }
+    }
+
+    /// Reliable macOS AX pattern: set position -> set size -> set position.
+    private static func applyFrame(_ rect: CGRect, to window: AXUIElement) {
+        withEnhancedUserInterfaceOff(for: window) {
+            setPosition(rect.origin, of: window)
+            setSize(rect.size, of: window)
+            setPosition(rect.origin, of: window)
+        }
+    }
+
+    /// While an app's `AXEnhancedUserInterface` is on (assistive and automation tools switch it on), apps
+    /// such as Firefox and Chromium animate frame changes, and the size change gets lost: the window only
+    /// moves. Other window managers (Rectangle, yabai) switch it off around each change, as done here.
+    private static func withEnhancedUserInterfaceOff(for window: AXUIElement, _ body: () -> Void) {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(window, &pid) == .success else {
+            body()
+            return
+        }
+        let app = AXUIElementCreateApplication(pid)
+        let attribute = "AXEnhancedUserInterface" as CFString
+        var value: CFTypeRef?
+        let wasOn = AXUIElementCopyAttributeValue(app, attribute, &value) == .success && (value as? Bool) == true
+        if wasOn {
+            AXUIElementSetAttributeValue(app, attribute, kCFBooleanFalse)
+        }
+        body()
+        if wasOn {
+            AXUIElementSetAttributeValue(app, attribute, kCFBooleanTrue)
+        }
+    }
+
+    /// The newest settle check per window, so an older check never re-applies a superseded frame.
+    private static var latestSettleCheck: [String: Int] = [:]
+    private static var settleCheckCounter = 0
+
+    private static func scheduleSettleCheck(for target: CGRect, of window: AXUIElement) {
+        let key = windowKey(for: window)
+        settleCheckCounter += 1
+        let id = settleCheckCounter
+        latestSettleCheck[key] = id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            guard latestSettleCheck[key] == id else { return }
+            latestSettleCheck.removeValue(forKey: key)
+            // A mouse button is down: the user is already dragging or resizing this (or another) window
+            guard NSEvent.pressedMouseButtons == 0 else { return }
+            if let actual = frame(of: window), !isApproximatelyEqual(actual, target, tolerance: 4) {
+                applyFrame(target, to: window)
+            }
+        }
+    }
+
+    /// Async apps settle late: once the settle check has run, record where the window really ended up.
+    private static func refreshAppliedFrameLater(of window: AXUIElement, key: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard var state = savedStates[key], !state.appliedFrame.isNull, let actual = frame(of: window) else { return }
+            state.appliedFrame = actual
+            savedStates[key] = state
+        }
     }
 
     // MARK: - Maximize / Restore / Snap / Center / Multi-Monitor
@@ -368,13 +450,7 @@ final class AccessibilityHelper {
             appliedFrame: settledNow,
             screenVisibleQuartz: maxQuartz
         )
-
-        // Refresh appliedFrame after async app layout settles
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-            guard var state = savedStates[key], let actual = frame(of: window) else { return }
-            state.appliedFrame = actual
-            savedStates[key] = state
-        }
+        refreshAppliedFrameLater(of: window, key: key)
     }
 
     static func restoreIfSaved(window: AXUIElement) -> Bool {
@@ -424,7 +500,8 @@ final class AccessibilityHelper {
         let restored = CGRect(origin: newOrigin, size: saved.size)
 
         savedStates.removeValue(forKey: key)
-        setFrame(restored, of: window)
+        // Mid-drag, inside the event tap: no settle check (it would fight the drag)
+        setFrame(restored, of: window, settle: false)
         return restored
     }
 
@@ -434,6 +511,7 @@ final class AccessibilityHelper {
         let settled = frame(of: window) ?? targetQuartz
         if let orig = originalFrame {
             saveFrameIfNeeded(orig, applied: settled, for: window, on: screen)
+            refreshAppliedFrameLater(of: window, key: windowKey(for: window))
         }
     }
 

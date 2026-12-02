@@ -223,7 +223,7 @@ final class PinnedScreenshotWindow: NSObject {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setData(png, forType: .png)
-        HUDToast.shared.show("✓ Pin copied to clipboard")
+        HUDToast.show("✓ Pin copied to clipboard")
     }
 
     @objc private func extractOCR() {

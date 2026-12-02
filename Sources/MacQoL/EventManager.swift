@@ -43,6 +43,7 @@ final class EventManager {
         guard eventTap == nil else { return true }
         guard AccessibilityHelper.isTrusted else { return false }
 
+        // Mouse only: shortcuts are Carbon hot keys (HotkeyManager), so MacQoL never sees keystrokes
         let mask: CGEventMask =
             (1 << CGEventType.scrollWheel.rawValue) |
             (1 << CGEventType.leftMouseDown.rawValue) |
@@ -52,8 +53,7 @@ final class EventManager {
             (1 << CGEventType.rightMouseDragged.rawValue) |
             (1 << CGEventType.rightMouseUp.rawValue) |
             (1 << CGEventType.otherMouseDown.rawValue) |
-            (1 << CGEventType.otherMouseUp.rawValue) |
-            (1 << CGEventType.keyDown.rawValue)
+            (1 << CGEventType.otherMouseUp.rawValue)
 
         let userInfo = Unmanaged.passUnretained(self).toOpaque()
 
@@ -239,12 +239,6 @@ final class EventManager {
             }
             return Unmanaged.passUnretained(event)
 
-        case .keyDown:
-            if handleKeyDown(event) {
-                return nil
-            }
-            return Unmanaged.passUnretained(event)
-
         default:
             return Unmanaged.passUnretained(event)
         }
@@ -256,7 +250,7 @@ final class EventManager {
     private func handleScrollWheel(_ event: CGEvent) -> Bool {
         // 0 = discrete notched mouse scroll wheel; 1 = continuous trackpad / Magic Mouse
         let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous)
-        guard isContinuous == 0 else { return false }
+        guard isContinuous == 0, !FeatureGate.shared.isSuspended else { return false }
 
         let invert = Settings.shared.invertMouseScroll
         let smooth = Settings.shared.smoothMouseScroll
@@ -298,7 +292,7 @@ final class EventManager {
     }
 
     private func handleOtherMouseDown(_ event: CGEvent) -> Bool {
-        guard Settings.shared.mouseSideButtons else { return false }
+        guard Settings.shared.mouseSideButtons, !FeatureGate.shared.isSuspended else { return false }
         let button = event.getIntegerValueField(.mouseEventButtonNumber)
 
         // Button 3 = Side Back, Button 4 = Side Forward
@@ -313,13 +307,13 @@ final class EventManager {
             if bundleID == "com.apple.finder" {
                 // Finder uses ⌘Ö / ⌘Ä on German layouts, ⌘[ / ⌘] on US/ANSI layouts
                 if self.isGermanKeyboardLayout() {
-                    self.postKeyStroke(keyCode: isBack ? 41 : 39, flags: .maskCommand)
+                    SyntheticKeys.post(keyCode: isBack ? 41 : 39, flags: .maskCommand)
                 } else {
-                    self.postKeyStroke(keyCode: isBack ? 33 : 30, flags: .maskCommand)
+                    SyntheticKeys.post(keyCode: isBack ? 33 : 30, flags: .maskCommand)
                 }
             } else {
                 // ⌘← / ⌘→ works across all browsers and keyboard layouts
-                self.postKeyStroke(keyCode: isBack ? 123 : 124, flags: .maskCommand)
+                SyntheticKeys.post(keyCode: isBack ? 123 : 124, flags: .maskCommand)
             }
         }
         return true
@@ -351,7 +345,7 @@ final class EventManager {
     }
 
     private func handleRightMouseDown(_ event: CGEvent) -> Bool {
-        guard isModifierDragActive(event.flags) else { return false }
+        guard !FeatureGate.shared.isSuspended, isModifierDragActive(event.flags) else { return false }
         return beginModifierDrag(mode: .resize, at: event.location)
     }
 
@@ -388,6 +382,12 @@ final class EventManager {
 
         resetDragState()
         resetModifierDragState()
+
+        // Paused, or an excluded app is in front: leave clicks alone (gestures already
+        // in progress still finish through the dragged/up handlers)
+        if FeatureGate.shared.isSuspended {
+            return false
+        }
 
         // ⌃⌘ + Left-Drag -> Move window from anywhere
         if clickCount == 1 && isModifierDragActive(event.flags) {
@@ -536,147 +536,5 @@ final class EventManager {
                 self?.previewOverlay.hide()
             }
         }
-    }
-
-    // MARK: - 5. Keyboard Shortcuts (Clipboard History, OCR, Pin, Snapping & ⌘⇧V)
-
-    private func handleKeyDown(_ event: CGEvent) -> Bool {
-        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-        let mods = event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
-
-        // Clipboard History Popup: ⌃⌥V (keyCode 9 = 'v')
-        if Settings.shared.clipboardHistory && mods == [.maskControl, .maskAlternate] && keyCode == 9 {
-            DispatchQueue.main.async {
-                ClipboardHistoryPanel.shared.toggle()
-            }
-            return true
-        }
-
-        // Screen Tools: ⌘⇧2 = Instant OCR (keyCode 19), ⌘⇧6 = Pin Screenshot (keyCode 22)
-        if Settings.shared.screenTools && mods == [.maskCommand, .maskShift] {
-            if keyCode == 19 {
-                DispatchQueue.main.async {
-                    ScreenToolsManager.shared.captureAndOCR()
-                }
-                return true
-            }
-            if keyCode == 22 {
-                DispatchQueue.main.async {
-                    ScreenToolsManager.shared.captureAndPin()
-                }
-                return true
-            }
-        }
-
-        // Plain-Text-Paste: ⌘⇧V (keyCode 9 = 'v')
-        if Settings.shared.plainTextPaste && mods == [.maskCommand, .maskShift] && keyCode == 9 {
-            DispatchQueue.main.async { [weak self] in
-                self?.performPlainTextPaste()
-            }
-            return true
-        }
-
-        guard Settings.shared.snapShortcuts else { return false }
-
-        // Snapping shortcuts: ⌃⌥ + Arrows / C
-        if mods == [.maskControl, .maskAlternate] {
-            switch keyCode {
-            case 123: // ← Left Half
-                DispatchQueue.main.async { AccessibilityHelper.snapFocusedWindow(to: .leftHalf) }
-                return true
-            case 124: // → Right Half
-                DispatchQueue.main.async { AccessibilityHelper.snapFocusedWindow(to: .rightHalf) }
-                return true
-            case 126: // ↑ Maximize
-                DispatchQueue.main.async { AccessibilityHelper.snapFocusedWindow(to: .maximize) }
-                return true
-            case 125: // ↓ Restore / Center
-                DispatchQueue.main.async { AccessibilityHelper.restoreOrCenterFocusedWindow() }
-                return true
-            case 8:   // C Center
-                DispatchQueue.main.async { AccessibilityHelper.centerFocusedWindow() }
-                return true
-            default:
-                break
-            }
-        }
-
-        // Move window between monitors: ⌃⌥⌘ + ← / →
-        if mods == [.maskControl, .maskAlternate, .maskCommand] {
-            switch keyCode {
-            case 123: // ← Previous Monitor
-                DispatchQueue.main.async { AccessibilityHelper.moveFocusedWindowToScreen(direction: -1) }
-                return true
-            case 124: // → Next Monitor
-                DispatchQueue.main.async { AccessibilityHelper.moveFocusedWindowToScreen(direction: 1) }
-                return true
-            default:
-                break
-            }
-        }
-
-        return false
-    }
-
-    // MARK: - Plain-Text-Paste Helper
-
-    private func performPlainTextPaste() {
-        let pb = NSPasteboard.general
-        guard let plainText = pb.string(forType: .string) else {
-            // Nothing text-like on clipboard; fall back to normal paste
-            postKeyStroke(keyCode: 9, flags: .maskCommand)
-            return
-        }
-
-        // Snapshot existing pasteboard items so rich content can be restored afterwards
-        let savedItems: [[NSPasteboard.PasteboardType: Data]] = (pb.pasteboardItems ?? []).map { item in
-            var dict: [NSPasteboard.PasteboardType: Data] = [:]
-            for type in item.types {
-                if let data = item.data(forType: type) {
-                    dict[type] = data
-                }
-            }
-            return dict
-        }
-
-        pb.clearContents()
-        pb.setString(plainText, forType: .string)
-        pb.setData(Data(), forType: ClipboardManager.transientType)
-        ClipboardManager.shared.ignoreCurrentChangeCount()
-        let expectedChangeCount = pb.changeCount
-
-        postKeyStroke(keyCode: 9, flags: .maskCommand)
-
-        // Restore original rich clipboard after target app has read the plain text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-            guard pb.changeCount == expectedChangeCount, !savedItems.isEmpty else { return }
-            pb.clearContents()
-            let restoredObjects: [NSPasteboardItem] = savedItems.map { dict in
-                let item = NSPasteboardItem()
-                for (type, data) in dict {
-                    item.setData(data, forType: type)
-                }
-                return item
-            }
-            pb.writeObjects(restoredObjects)
-            ClipboardManager.shared.ignoreCurrentChangeCount()
-        }
-    }
-
-    func sendSyntheticPaste() {
-        postKeyStroke(keyCode: 9, flags: .maskCommand)
-    }
-
-    private func postKeyStroke(keyCode: CGKeyCode, flags: CGEventFlags) {
-        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: true),
-              let up = CGEvent(keyboardEventSource: nil, virtualKey: keyCode, keyDown: false) else {
-            return
-        }
-        down.flags = flags
-        up.flags = flags
-        down.setIntegerValueField(.eventSourceUserData, value: SmoothScroller.syntheticEventTag)
-        up.setIntegerValueField(.eventSourceUserData, value: SmoothScroller.syntheticEventTag)
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
     }
 }

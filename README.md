@@ -2,15 +2,17 @@
 
 A tiny, native macOS menu-bar utility built in Swift with zero external dependencies.
 
+All shortcuts below are the defaults; you can change or clear any of them in **Settings → Shortcuts**.
+
 ## Features
 
 ### Clipboard & Screen Tools
-- **Clipboard History (`⌃⌥V`):** Instant searchable history of the last 80 text & image items (automatically ignores passwords/concealed clipboard items).
+- **Clipboard History (`⌃⌥V`):** Instant searchable history of the last 80 copied text & image items (automatically ignores passwords/concealed clipboard items). The newest 60 text items are kept across restarts; images are kept until you quit. Text copies larger than 1 MB are skipped.
   - `↵` Paste · `⇧↵` Paste as Plain Text · `⌘⌫` Delete item · `⎋` Close
-- **Instant Screen OCR (`⌘⇧2`):** Select any area on screen (videos, slides, PDFs, images) to extract text locally via Apple Vision and copy it straight to the clipboard.
-- **Pinned Screenshots (`⌘⇧6`):** Select any area on screen to float it always-on-top right where you captured it.
+- **Instant Screen OCR (`⇧⌘2`):** Select any area on screen (videos, slides, PDFs, images) to extract text locally via Apple Vision and copy it straight to the clipboard.
+- **Pinned Screenshots (`⇧⌘6`):** Select any area on screen to float it always-on-top right where you captured it.
   - Drag to move · Scroll to zoom (`30%–350%`) · `⌥`+Scroll to adjust opacity · Double-click (or `×`) to close · Right-click to copy image or run OCR.
-- **Plain-Text Paste (`⌘⇧V`):** Strips formatting before pasting and restores the original rich clipboard afterwards.
+- **Plain-Text Paste (`⇧⌘V`):** Strips formatting before pasting and restores the original rich clipboard afterwards, also when pressed several times in a row.
 
 ### Window Management
 - **Double-Click Titlebar to Maximize / Restore:** Uses stable `CGWindowID` tracking to reliably toggle between maximized and original window size.
@@ -30,9 +32,20 @@ A tiny, native macOS menu-bar utility built in Swift with zero external dependen
 - **Mouse Side Buttons:** Layout-aware mapping of mouse buttons 4 & 5 to Back and Forward (`⌘←`/`⌘→` in browsers, `⌘Ö`/`⌘Ä` or `⌘[`/`⌘]` in Finder).
 - **Keep Awake:** Native `IOPMAssertion` to prevent display/system sleep (Indefinitely, 30m, 1h, 2h) with a coffee-cup menu bar indicator.
 
+### Settings, Pause & Excluded Apps
+- **Settings window (`⌘,` in the menu):** every feature switch, plus customizable shortcuts. Click a shortcut field and press the new combination; `⌫` clears it, `⎋` cancels. Combinations already used by another action, or using only `⌥`/`⌥⇧` (which macOS needs for typing), are refused, and one that macOS won't register is flagged.
+- **Pause MacQoL:** from the menu (or a shortcut you assign) switches off all shortcuts and the mouse and window features until you resume. Clipboard history and Keep Awake keep running. MacQoL always starts unpaused.
+- **Excluded apps:** while an excluded app is in front, MacQoL's shortcuts and mouse and window features are off, so the app gets your keys and clicks unchanged. Add apps in **Settings → Excluded Apps**, or use **Disable in ‹App›** in the menu for the app in front.
+
+## Permissions
+- **Accessibility:** needed for the mouse and window features and for shortcuts that act on other apps (pasting, moving windows); those shortcuts stay inactive until it's granted, so their keys reach your apps unchanged. MacQoL only watches mouse events; it never sees what you type, because shortcuts are registered as system hot keys.
+- **Screen Recording:** OCR and pins capture the screen with macOS's `screencapture` tool. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
+
 ## Build & Install
 ```bash
 ./build.sh
 cp -R dist/MacQoL.app /Applications/
 open /Applications/MacQoL.app
 ```
+
+The build is ad-hoc signed, so macOS treats every rebuild as a new app: after installing a new build, remove MacQoL under **Privacy & Security → Accessibility** and add it again.

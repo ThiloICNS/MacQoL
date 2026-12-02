@@ -45,10 +45,12 @@ struct ClipboardEntry: Identifiable, Codable {
     }
 }
 
+/// Clipboard history. `entries` and all bookkeeping live on the main thread; image decoding and
+/// disk writes run on `workQueue`, because the main thread also services MacQoL's event tap and
+/// any stall there delays mouse input system-wide.
 final class ClipboardManager {
     static let shared = ClipboardManager()
 
-    static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
     private let ignoredTypes: Set<NSPasteboard.PasteboardType> = [
         NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
         NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
@@ -56,10 +58,29 @@ final class ClipboardManager {
         NSPasteboard.PasteboardType("com.agilebits.onepassword")
     ]
 
+    /// Image types read off the pasteboard, in order of preference.
+    private let imageTypes: [NSPasteboard.PasteboardType] = [
+        .png,
+        .tiff,
+        .pdf,
+        NSPasteboard.PasteboardType("public.jpeg"),
+        NSPasteboard.PasteboardType("public.heic"),
+        NSPasteboard.PasteboardType("com.compuserve.gif")
+    ]
+
     private(set) var entries: [ClipboardEntry] = []
     private let maxEntries = 80
+    private let maxPersistedTextEntries = 60
+    /// Larger text copies (log dumps etc.) are left out: they'd bloat the history file and slow down search.
+    private let maxTextBytes = 1_000_000
+    private let maxImageBytes = 12 * 1024 * 1024
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
     private var pollTimer: Timer?
+
+    private let workQueue = DispatchQueue(label: "com.local.MacQoL.clipboard", qos: .utility)
+    /// Bumped by `clearAll()`, so image encodes that started before a Clear are dropped.
+    private var generation = 0
+    private var persistWorkItem: DispatchWorkItem?
 
     private init() {
         loadPersistedEntries()
@@ -83,13 +104,22 @@ final class ClipboardManager {
     }
 
     func clearAll() {
+        generation += 1
         entries.removeAll()
-        persistEntries()
+        persistNow()
     }
 
     func remove(id: UUID) {
         entries.removeAll { $0.id == id }
-        persistEntries()
+        persistNow()
+    }
+
+    /// Blocks until all queued history writes have reached disk. For app termination.
+    func flushPendingWrites() {
+        if persistWorkItem != nil {
+            persistNow()
+        }
+        workQueue.sync {}
     }
 
     func copyEntryToPasteboard(_ entry: ClipboardEntry, plainTextOnly: Bool) {
@@ -114,17 +144,19 @@ final class ClipboardManager {
             var promoted = entries.remove(at: idx)
             promoted.timestamp = Date()
             entries.insert(promoted, at: 0)
-            persistEntries()
+            schedulePersist()
         }
     }
 
     // MARK: - Polling
 
     private func checkPasteboard() {
-        guard Settings.shared.clipboardHistory else { return }
         let pb = NSPasteboard.general
         guard pb.changeCount != lastChangeCount else { return }
+        // Advance even while history is off, so turning it back on doesn't record
+        // whatever was copied in the meantime.
         lastChangeCount = pb.changeCount
+        guard Settings.shared.clipboardHistory else { return }
 
         let presentTypes = Set(pb.types ?? [])
         if !presentTypes.isDisjoint(with: ignoredTypes) {
@@ -132,82 +164,142 @@ final class ClipboardManager {
         }
 
         let appName = NSWorkspace.shared.frontmostApplication?.localizedName
+        let copiedAt = Date()
 
         // 1. Check text first
         if let str = pb.string(forType: .string), !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // Deduplicate identical text by moving it to top
-            if let existingIdx = entries.firstIndex(where: { $0.kind == .text && $0.text == str }) {
-                var existing = entries.remove(at: existingIdx)
-                existing.timestamp = Date()
-                entries.insert(existing, at: 0)
-            } else {
-                let entry = ClipboardEntry(
-                    id: UUID(),
-                    kind: .text,
-                    text: str,
-                    imagePNGData: nil,
-                    imageWidth: nil,
-                    imageHeight: nil,
-                    sourceApp: appName,
-                    timestamp: Date()
-                )
-                entries.insert(entry, at: 0)
-            }
-            trimAndPersist()
+            guard str.utf8.count <= maxTextBytes else { return }
+            recordText(str, sourceApp: appName, at: copiedAt)
             return
         }
 
-        // 2. Check image (.png or .tiff)
-        if let image = NSImage(pasteboard: pb),
-           let tiff = image.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let pngData = rep.representation(using: .png, properties: [:]),
-           pngData.count <= 12 * 1024 * 1024 { // Cap at 12 MB per image in history
-            if let existingIdx = entries.firstIndex(where: { $0.kind == .image && $0.imagePNGData == pngData }) {
-                var existing = entries.remove(at: existingIdx)
-                existing.timestamp = Date()
-                entries.insert(existing, at: 0)
-            } else {
-                let entry = ClipboardEntry(
-                    id: UUID(),
-                    kind: .image,
-                    text: nil,
-                    imagePNGData: pngData,
-                    imageWidth: rep.pixelsWide,
-                    imageHeight: rep.pixelsHigh,
-                    sourceApp: appName,
-                    timestamp: Date()
-                )
-                entries.insert(entry, at: 0)
+        // 2. Images: read the raw bytes here, decode and re-encode off the main thread
+        guard let type = imageTypes.first(where: { presentTypes.contains($0) }),
+              let raw = pb.data(forType: type) else {
+            return
+        }
+        let startedGeneration = generation
+        workQueue.async { [weak self] in
+            guard let encoded = Self.pngData(from: raw, type: type) else { return }
+            DispatchQueue.main.async {
+                self?.recordImage(encoded, sourceApp: appName, at: copiedAt, generation: startedGeneration)
             }
-            trimAndPersist()
         }
     }
 
-    private func trimAndPersist() {
+    private func recordText(_ str: String, sourceApp: String?, at date: Date) {
+        // Deduplicate identical text by moving it to top
+        if let existingIdx = entries.firstIndex(where: { $0.kind == .text && $0.text == str }) {
+            var existing = entries.remove(at: existingIdx)
+            existing.timestamp = date
+            entries.insert(existing, at: 0)
+        } else {
+            let entry = ClipboardEntry(
+                id: UUID(),
+                kind: .text,
+                text: str,
+                imagePNGData: nil,
+                imageWidth: nil,
+                imageHeight: nil,
+                sourceApp: sourceApp,
+                timestamp: date
+            )
+            entries.insert(entry, at: 0)
+        }
+        trimAndSchedulePersist()
+    }
+
+    private func recordImage(_ encoded: EncodedImage, sourceApp: String?, at date: Date, generation startedGeneration: Int) {
+        // History was cleared or switched off while this image was being encoded
+        guard startedGeneration == generation, Settings.shared.clipboardHistory else { return }
+        guard encoded.png.count <= maxImageBytes else { return }
+
+        let entry: ClipboardEntry
+        if let existingIdx = entries.firstIndex(where: { $0.kind == .image && $0.imagePNGData == encoded.png }) {
+            var existing = entries.remove(at: existingIdx)
+            existing.timestamp = date
+            entry = existing
+        } else {
+            entry = ClipboardEntry(
+                id: UUID(),
+                kind: .image,
+                text: nil,
+                imagePNGData: encoded.png,
+                imageWidth: encoded.width,
+                imageHeight: encoded.height,
+                sourceApp: sourceApp,
+                timestamp: date
+            )
+        }
+        // Keep newest-first order even if something was recorded while this image was encoding
+        let index = entries.firstIndex(where: { $0.timestamp <= date }) ?? entries.count
+        entries.insert(entry, at: index)
+        trimAndSchedulePersist()
+    }
+
+    private struct EncodedImage {
+        let png: Data
+        let width: Int
+        let height: Int
+    }
+
+    /// Runs on `workQueue`.
+    private static func pngData(from raw: Data, type: NSPasteboard.PasteboardType) -> EncodedImage? {
+        let rep: NSBitmapImageRep?
+        if let bitmap = NSBitmapImageRep(data: raw) {
+            rep = bitmap
+        } else if let image = NSImage(data: raw), let tiff = image.tiffRepresentation {
+            rep = NSBitmapImageRep(data: tiff) // e.g. PDF
+        } else {
+            rep = nil
+        }
+        guard let rep,
+              let png = (type == .png ? raw : rep.representation(using: .png, properties: [:])) else {
+            return nil
+        }
+        return EncodedImage(png: png, width: rep.pixelsWide, height: rep.pixelsHigh)
+    }
+
+    private func trimAndSchedulePersist() {
         if entries.count > maxEntries {
             entries = Array(entries.prefix(maxEntries))
         }
-        persistEntries()
+        schedulePersist()
     }
 
-    // MARK: - Persistence (Text entries)
+    // MARK: - Persistence (text entries)
 
-    private var storageURL: URL? {
+    private lazy var storageURL: URL? = {
         guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             return nil
         }
         let dir = appSupport.appendingPathComponent("MacQoL", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("clipboard_history.json")
+    }()
+
+    /// Coalesces bursts of changes into one write. The snapshot is taken when the write fires, so an
+    /// older queued snapshot can never put back entries that were deleted or cleared since.
+    private func schedulePersist() {
+        persistWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.persistNow()
+        }
+        persistWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
-    private func persistEntries() {
+    /// Snapshots the text entries now (main thread) and writes them on the serial work queue.
+    private func persistNow() {
+        persistWorkItem?.cancel()
+        persistWorkItem = nil
         guard let url = storageURL else { return }
-        // Persist text items (up to 60) so startup remains instant and disk usage tiny
-        let textOnly = entries.filter { $0.kind == .text }.prefix(60)
-        if let data = try? JSONEncoder().encode(Array(textOnly)) {
-            try? data.write(to: url, options: .atomic)
+        // Persist text items only, so startup stays instant and the file small
+        let textOnly = Array(entries.filter { $0.kind == .text }.prefix(maxPersistedTextEntries))
+        workQueue.async {
+            if let data = try? JSONEncoder().encode(textOnly) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 

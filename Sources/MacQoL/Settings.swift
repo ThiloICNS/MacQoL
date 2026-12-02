@@ -4,6 +4,9 @@ import ServiceManagement
 final class Settings {
     static let shared = Settings()
 
+    /// Posted (on the calling thread, which is always main) after any setting changes.
+    static let didChangeNotification = Notification.Name("MacQoL.SettingsDidChange")
+
     private let defaults = UserDefaults.standard
 
     private enum Keys {
@@ -18,6 +21,8 @@ final class Settings {
         static let plainTextPaste = "plainTextPaste"
         static let clipboardHistory = "clipboardHistory"
         static let screenTools = "screenTools"
+        static let excludedBundleIDs = "excludedBundleIDs"
+        static let shortcutPrefix = "shortcut."
     }
 
     private init() {
@@ -36,59 +41,68 @@ final class Settings {
         ])
     }
 
+    private func setBool(_ value: Bool, forKey key: String) {
+        defaults.set(value, forKey: key)
+        didChange()
+    }
+
+    private func didChange() {
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+    }
+
     var invertMouseScroll: Bool {
         get { defaults.bool(forKey: Keys.invertMouseScroll) }
-        set { defaults.set(newValue, forKey: Keys.invertMouseScroll) }
+        set { setBool(newValue, forKey: Keys.invertMouseScroll) }
     }
 
     var smoothMouseScroll: Bool {
         get { defaults.bool(forKey: Keys.smoothMouseScroll) }
-        set { defaults.set(newValue, forKey: Keys.smoothMouseScroll) }
+        set { setBool(newValue, forKey: Keys.smoothMouseScroll) }
     }
 
     var mouseSideButtons: Bool {
         get { defaults.bool(forKey: Keys.mouseSideButtons) }
-        set { defaults.set(newValue, forKey: Keys.mouseSideButtons) }
+        set { setBool(newValue, forKey: Keys.mouseSideButtons) }
     }
 
     var doubleClickMaximize: Bool {
         get { defaults.bool(forKey: Keys.doubleClickMaximize) }
-        set { defaults.set(newValue, forKey: Keys.doubleClickMaximize) }
+        set { setBool(newValue, forKey: Keys.doubleClickMaximize) }
     }
 
     var dragToSnap: Bool {
         get { defaults.bool(forKey: Keys.dragToSnap) }
-        set { defaults.set(newValue, forKey: Keys.dragToSnap) }
+        set { setBool(newValue, forKey: Keys.dragToSnap) }
     }
 
     var unsnapOnDrag: Bool {
         get { defaults.bool(forKey: Keys.unsnapOnDrag) }
-        set { defaults.set(newValue, forKey: Keys.unsnapOnDrag) }
+        set { setBool(newValue, forKey: Keys.unsnapOnDrag) }
     }
 
     var modifierDrag: Bool {
         get { defaults.bool(forKey: Keys.modifierDrag) }
-        set { defaults.set(newValue, forKey: Keys.modifierDrag) }
+        set { setBool(newValue, forKey: Keys.modifierDrag) }
     }
 
     var snapShortcuts: Bool {
         get { defaults.bool(forKey: Keys.snapShortcuts) }
-        set { defaults.set(newValue, forKey: Keys.snapShortcuts) }
+        set { setBool(newValue, forKey: Keys.snapShortcuts) }
     }
 
     var plainTextPaste: Bool {
         get { defaults.bool(forKey: Keys.plainTextPaste) }
-        set { defaults.set(newValue, forKey: Keys.plainTextPaste) }
+        set { setBool(newValue, forKey: Keys.plainTextPaste) }
     }
 
     var clipboardHistory: Bool {
         get { defaults.bool(forKey: Keys.clipboardHistory) }
-        set { defaults.set(newValue, forKey: Keys.clipboardHistory) }
+        set { setBool(newValue, forKey: Keys.clipboardHistory) }
     }
 
     var screenTools: Bool {
         get { defaults.bool(forKey: Keys.screenTools) }
-        set { defaults.set(newValue, forKey: Keys.screenTools) }
+        set { setBool(newValue, forKey: Keys.screenTools) }
     }
 
     var launchAtLogin: Bool {
@@ -105,6 +119,47 @@ final class Settings {
             } catch {
                 NSLog("MacQoL: Failed to update Launch at Login: \(error.localizedDescription)")
             }
+            didChange()
         }
+    }
+
+    // MARK: - Excluded apps
+
+    /// Bundle identifiers of apps in which MacQoL's shortcuts and mouse/window features are off
+    /// while the app is in front.
+    var excludedBundleIDs: [String] {
+        get { defaults.stringArray(forKey: Keys.excludedBundleIDs) ?? [] }
+        set {
+            defaults.set(newValue, forKey: Keys.excludedBundleIDs)
+            didChange()
+        }
+    }
+
+    // MARK: - Shortcuts
+
+    /// The shortcut for `action`, or nil if it has none. Stored as: no key = the default,
+    /// an empty dictionary = cleared, otherwise a `KeyCombo` dictionary.
+    func shortcut(for action: HotkeyAction) -> KeyCombo? {
+        guard let stored = defaults.dictionary(forKey: Keys.shortcutPrefix + action.rawValue) else {
+            return action.defaultCombo
+        }
+        return KeyCombo(dictionary: stored)
+    }
+
+    func setShortcut(_ combo: KeyCombo?, for action: HotkeyAction) {
+        let key = Keys.shortcutPrefix + action.rawValue
+        if combo == action.defaultCombo {
+            defaults.removeObject(forKey: key)
+        } else {
+            defaults.set(combo?.dictionary ?? [:], forKey: key)
+        }
+        didChange()
+    }
+
+    func resetAllShortcuts() {
+        for action in HotkeyAction.allCases {
+            defaults.removeObject(forKey: Keys.shortcutPrefix + action.rawValue)
+        }
+        didChange()
     }
 }
