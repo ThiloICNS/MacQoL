@@ -249,22 +249,26 @@ final class AccessibilityHelper {
     /// Accessibility timeout than the event tap's hit-tests, and the frame is checked again shortly after
     /// and applied once more if the app hadn't taken it (some apps, e.g. Firefox, resize asynchronously).
     /// Calls made mid-drag, inside the event tap, pass `false` to stay quick.
+    /// How long window commands wait for an app; the event tap's hit-tests use the global 0.25 s.
+    private static let windowCommandTimeout: Float = 1.0
+
     static func setFrame(_ rect: CGRect, of window: AXUIElement, settle: Bool = true) {
         if settle {
-            AXUIElementSetMessagingTimeout(window, 1.0)
+            AXUIElementSetMessagingTimeout(window, windowCommandTimeout)
         } else {
             // A drag has taken over this window: drop any pending settle check so it can't pull it back
             latestSettleCheck.removeValue(forKey: windowKey(for: window))
         }
-        applyFrame(rect, to: window)
+        applyFrame(rect, to: window, patient: settle)
         if settle {
             scheduleSettleCheck(for: rect, of: window)
         }
     }
 
     /// Reliable macOS AX pattern: set position -> set size -> set position.
-    private static func applyFrame(_ rect: CGRect, to window: AXUIElement) {
-        withEnhancedUserInterfaceOff(for: window) {
+    /// `patient`: window commands give the app the longer timeout; mid-drag calls keep the tap's short one.
+    private static func applyFrame(_ rect: CGRect, to window: AXUIElement, patient: Bool) {
+        withEnhancedUserInterfaceOff(for: window, patient: patient) {
             setPosition(rect.origin, of: window)
             setSize(rect.size, of: window)
             setPosition(rect.origin, of: window)
@@ -274,16 +278,24 @@ final class AccessibilityHelper {
     /// While an app's `AXEnhancedUserInterface` is on (assistive and automation tools switch it on), apps
     /// such as Firefox and Chromium animate frame changes, and the size change gets lost: the window only
     /// moves. Other window managers (Rectangle, yabai) switch it off around each change, as done here.
-    private static func withEnhancedUserInterfaceOff(for window: AXUIElement, _ body: () -> Void) {
+    ///
+    /// Reading the flag doubles as a responsiveness check: an app that doesn't answer this quick read in
+    /// time is hung, so the frame calls, each of which would wait out the timeout again, are skipped.
+    private static func withEnhancedUserInterfaceOff(for window: AXUIElement, patient: Bool, _ body: () -> Void) {
         var pid: pid_t = 0
         guard AXUIElementGetPid(window, &pid) == .success else {
             body()
             return
         }
         let app = AXUIElementCreateApplication(pid)
+        if patient {
+            AXUIElementSetMessagingTimeout(app, windowCommandTimeout)
+        }
         let attribute = "AXEnhancedUserInterface" as CFString
         var value: CFTypeRef?
-        let wasOn = AXUIElementCopyAttributeValue(app, attribute, &value) == .success && (value as? Bool) == true
+        let probe = AXUIElementCopyAttributeValue(app, attribute, &value)
+        guard probe != .cannotComplete else { return }
+        let wasOn = probe == .success && (value as? Bool) == true
         if wasOn {
             AXUIElementSetAttributeValue(app, attribute, kCFBooleanFalse)
         }
@@ -303,12 +315,14 @@ final class AccessibilityHelper {
         let id = settleCheckCounter
         latestSettleCheck[key] = id
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            // The command ends here whichever way this check goes: back to the global timeout
+            defer { AXUIElementSetMessagingTimeout(window, 0) }
             guard latestSettleCheck[key] == id else { return }
             latestSettleCheck.removeValue(forKey: key)
             // A mouse button is down: the user is already dragging or resizing this (or another) window
             guard NSEvent.pressedMouseButtons == 0 else { return }
             if let actual = frame(of: window), !isApproximatelyEqual(actual, target, tolerance: 4) {
-                applyFrame(target, to: window)
+                applyFrame(target, to: window, patient: true)
             }
         }
     }

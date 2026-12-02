@@ -14,16 +14,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// The app that was in front before Settings opened; it gets focus back when Settings closes.
     private weak var appToReactivate: NSRunningApplication?
 
+    /// The window's size when there's room for it; on smaller screens it starts smaller and its form scrolls.
+    static let idealContentSize = NSSize(width: 560, height: 760)
+
     func show(registry: ShortcutRegistry) {
-        if window == nil {
-            let view = SettingsView(model: SettingsModel(registry: registry))
-            let window = SettingsWindow(contentViewController: NSHostingController(rootView: view))
-            window.title = "MacQoL Settings"
-            window.styleMask = [.titled, .closable]
-            window.isReleasedWhenClosed = false
+        let window: NSWindow
+        if let existing = self.window {
+            window = existing
+        } else {
+            window = Self.makeWindow(registry: registry)
             window.delegate = self
-            window.center()
             self.window = window
+        }
+        // Fit the screen being worked on: the window is reused and may last have been on another display
+        let mouse = NSEvent.mouseLocation
+        if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main {
+            Self.place(window, within: screen.visibleFrame)
         }
         if !NSApp.isActive {
             appToReactivate = NSWorkspace.shared.frontmostApplication
@@ -33,7 +39,34 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         } else {
             NSApp.activate(ignoringOtherApps: true)
         }
-        window?.makeKeyAndOrderFront(nil)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Builds the window. Separate from `show` so tests can create it offscreen.
+    static func makeWindow(registry: ShortcutRegistry) -> NSWindow {
+        let model = SettingsModel(registry: registry)
+        let hosting = NSHostingController(rootView: SettingsView(model: model))
+        // The window only takes the content's minimum size; its height is left to the screen and the user
+        hosting.sizingOptions = [.minSize]
+        let window = SettingsWindow(contentViewController: hosting)
+        window.title = "MacQoL Settings"
+        window.styleMask = [.titled, .closable, .resizable]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(idealContentSize)
+        model.hostWindow = window
+        return window
+    }
+
+    /// Shrinks `window` to fit `visible` if it's too big, and moves it fully inside if it isn't already.
+    static func place(_ window: NSWindow, within visible: CGRect) {
+        let area = visible.insetBy(dx: 8, dy: 8)
+        var frame = window.frame
+        frame.size.width = max(window.minSize.width, min(frame.width, area.width))
+        frame.size.height = max(window.minSize.height, min(frame.height, area.height))
+        if !area.contains(frame) {
+            frame.origin = CGPoint(x: area.midX - frame.width / 2, y: area.midY - frame.height / 2)
+        }
+        window.setFrame(frame, display: false)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -85,6 +118,8 @@ final class SettingsModel: ObservableObject {
     }
 
     let registry: ShortcutRegistry
+    /// For attaching the app chooser as a sheet.
+    weak var hostWindow: NSWindow?
 
     // View state lives here rather than in SwiftUI `@State`: with the macOS 27 SDK `@State` is a macro,
     // and the Command Line Tools don't ship the SwiftUI macro plugin.
@@ -233,8 +268,16 @@ final class SettingsModel: ObservableObject {
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
-        guard panel.runModal() == .OK else { return }
-        addExcluded(panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier })
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .OK else { return }
+            self?.addExcluded(panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier })
+        }
+        if let window = hostWindow {
+            // Attached to the Settings window rather than floating free
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(panel.runModal())
+        }
     }
 
     private static let genericAppIcon = NSWorkspace.shared.icon(for: .application)
@@ -269,7 +312,10 @@ struct SettingsView: View {
                 .tag(SettingsModel.Tab.excludedApps)
         }
         .padding()
-        .frame(width: 560, height: 760)
+        .frame(
+            minWidth: 520, idealWidth: SettingsWindowController.idealContentSize.width, maxWidth: .infinity,
+            minHeight: 400, idealHeight: SettingsWindowController.idealContentSize.height, maxHeight: .infinity
+        )
     }
 }
 
@@ -371,10 +417,15 @@ private struct ExcludedAppsSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("While one of these apps is in front, MacQoL's shortcuts and mouse and window features are off, so the app gets your keys, clicks and scrolling unchanged. Clipboard history keeps recording.")
+            Text("While one of these apps is in front, MacQoL's shortcuts and mouse and window features are off, so the app gets your keys, clicks and scrolling unchanged.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Toggle("Don't record clipboard history from these apps", isOn: model.binding(\.skipClipboardHistoryForExcludedApps))
+            Text("Also covers copies made just before switching away from one of them.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             List(selection: $model.excludedSelection) {
                 ForEach(model.excludedApps) { app in

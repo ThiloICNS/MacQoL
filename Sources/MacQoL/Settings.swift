@@ -22,6 +22,7 @@ final class Settings {
         static let clipboardHistory = "clipboardHistory"
         static let screenTools = "screenTools"
         static let excludedBundleIDs = "excludedBundleIDs"
+        static let skipClipboardHistoryForExcludedApps = "skipClipboardHistoryForExcludedApps"
         static let shortcutPrefix = "shortcut."
     }
 
@@ -37,7 +38,8 @@ final class Settings {
             Keys.snapShortcuts: true,
             Keys.plainTextPaste: true,
             Keys.clipboardHistory: true,
-            Keys.screenTools: true
+            Keys.screenTools: true,
+            Keys.skipClipboardHistoryForExcludedApps: true
         ])
     }
 
@@ -133,6 +135,13 @@ final class Settings {
             defaults.set(newValue, forKey: Keys.excludedBundleIDs)
             didChange()
         }
+    }
+
+    /// Copies made in an excluded app stay out of the clipboard history (people often exclude exactly
+    /// the apps whose clipboard content is sensitive).
+    var skipClipboardHistoryForExcludedApps: Bool {
+        get { defaults.bool(forKey: Keys.skipClipboardHistoryForExcludedApps) }
+        set { setBool(newValue, forKey: Keys.skipClipboardHistoryForExcludedApps) }
     }
 
     // MARK: - Shortcuts

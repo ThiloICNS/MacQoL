@@ -24,6 +24,8 @@ final class FeatureGate {
     }
 
     private var frontmostBundleID: String?
+    /// When an excluded app last stopped being frontmost.
+    private var excludedAppLeftFrontAt: CFAbsoluteTime?
 
     private init() {
         frontmostBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
@@ -34,9 +36,13 @@ final class FeatureGate {
             object: nil,
             queue: .main
         ) { [weak self] note in
+            guard let self else { return }
+            if self.isFrontmostAppExcluded {
+                self.excludedAppLeftFrontAt = CFAbsoluteTimeGetCurrent()
+            }
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            self?.frontmostBundleID = app?.bundleIdentifier
-            self?.update()
+            self.frontmostBundleID = app?.bundleIdentifier
+            self.update()
         }
         NotificationCenter.default.addObserver(
             forName: Settings.didChangeNotification,
@@ -45,6 +51,30 @@ final class FeatureGate {
         ) { [weak self] _ in
             self?.update()
         }
+    }
+
+    /// Whether a clipboard change noticed now may have been copied in an excluded app.
+    func mayCopyComeFromExcludedApp(now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> Bool {
+        Self.copyCountsAsExcluded(
+            frontmostExcluded: isFrontmostAppExcluded,
+            excludedAppLeftFrontAt: excludedAppLeftFrontAt,
+            now: now
+        )
+    }
+
+    /// The clipboard history only polls every 0.45 s, so a copy made just before switching away from an
+    /// excluded app is noticed while another app is in front. It still counts for `grace` seconds.
+    static func copyCountsAsExcluded(
+        frontmostExcluded: Bool,
+        excludedAppLeftFrontAt: CFAbsoluteTime?,
+        now: CFAbsoluteTime,
+        grace: CFTimeInterval = 1.0
+    ) -> Bool {
+        if frontmostExcluded {
+            return true
+        }
+        guard let leftAt = excludedAppLeftFrontAt else { return false }
+        return now - leftAt < grace
     }
 
     private func computeExcluded() -> Bool {

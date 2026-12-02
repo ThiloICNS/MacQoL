@@ -61,18 +61,10 @@ struct KeyCombo: Equatable, Hashable {
 
     /// The key's label on the current keyboard layout (e.g. "Z" for key code 16 on a German layout).
     var keyName: String {
-        if let special = Self.specialKeys[Int(keyCode)] {
-            return special.name
+        if let special = Self.specialKeyNames[Int(keyCode)] {
+            return special
         }
         return Self.character(for: keyCode)?.uppercased() ?? "Key \(keyCode)"
-    }
-
-    /// For `NSMenuItem.keyEquivalent`, or nil if the key can't be shown in a menu.
-    var menuKeyEquivalent: (key: String, modifiers: NSEvent.ModifierFlags)? {
-        if let special = Self.specialKeys[Int(keyCode)] {
-            return special.menuKey.map { ($0, modifierFlags) }
-        }
-        return Self.character(for: keyCode).map { ($0.lowercased(), modifierFlags) }
     }
 
     /// F1–F20 may be used without ⌘, ⌥ or ⌃.
@@ -82,43 +74,34 @@ struct KeyCombo: Equatable, Hashable {
 
     // MARK: Key tables
 
-    private struct SpecialKey {
-        let name: String
-        let menuKey: String?
-    }
-
     private static let functionKeyCodes: [Int] = [
         kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
         kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20
     ]
 
-    private static func character(fromUnicode value: Int) -> String {
-        UnicodeScalar(UInt32(value)).map { String(Character($0)) } ?? ""
-    }
-
-    private static let specialKeys: [Int: SpecialKey] = {
-        var keys: [Int: SpecialKey] = [
-            kVK_Return: SpecialKey(name: "↩", menuKey: "\r"),
-            kVK_ANSI_KeypadEnter: SpecialKey(name: "⌤", menuKey: character(fromUnicode: NSEnterCharacter)),
-            kVK_Tab: SpecialKey(name: "⇥", menuKey: "\t"),
-            kVK_Space: SpecialKey(name: "Space", menuKey: " "),
-            kVK_Delete: SpecialKey(name: "⌫", menuKey: character(fromUnicode: NSBackspaceCharacter)),
-            kVK_ForwardDelete: SpecialKey(name: "⌦", menuKey: character(fromUnicode: NSDeleteFunctionKey)),
-            kVK_Escape: SpecialKey(name: "⎋", menuKey: "\u{1b}"),
-            kVK_LeftArrow: SpecialKey(name: "←", menuKey: character(fromUnicode: NSLeftArrowFunctionKey)),
-            kVK_RightArrow: SpecialKey(name: "→", menuKey: character(fromUnicode: NSRightArrowFunctionKey)),
-            kVK_UpArrow: SpecialKey(name: "↑", menuKey: character(fromUnicode: NSUpArrowFunctionKey)),
-            kVK_DownArrow: SpecialKey(name: "↓", menuKey: character(fromUnicode: NSDownArrowFunctionKey)),
-            kVK_Home: SpecialKey(name: "↖", menuKey: character(fromUnicode: NSHomeFunctionKey)),
-            kVK_End: SpecialKey(name: "↘", menuKey: character(fromUnicode: NSEndFunctionKey)),
-            kVK_PageUp: SpecialKey(name: "⇞", menuKey: character(fromUnicode: NSPageUpFunctionKey)),
-            kVK_PageDown: SpecialKey(name: "⇟", menuKey: character(fromUnicode: NSPageDownFunctionKey)),
-            kVK_Help: SpecialKey(name: "Help", menuKey: character(fromUnicode: NSHelpFunctionKey))
+    private static let specialKeyNames: [Int: String] = {
+        var names: [Int: String] = [
+            kVK_Return: "↩",
+            kVK_ANSI_KeypadEnter: "⌤",
+            kVK_Tab: "⇥",
+            kVK_Space: "Space",
+            kVK_Delete: "⌫",
+            kVK_ForwardDelete: "⌦",
+            kVK_Escape: "⎋",
+            kVK_LeftArrow: "←",
+            kVK_RightArrow: "→",
+            kVK_UpArrow: "↑",
+            kVK_DownArrow: "↓",
+            kVK_Home: "↖",
+            kVK_End: "↘",
+            kVK_PageUp: "⇞",
+            kVK_PageDown: "⇟",
+            kVK_Help: "Help"
         ]
         for (index, code) in functionKeyCodes.enumerated() {
-            keys[code] = SpecialKey(name: "F\(index + 1)", menuKey: character(fromUnicode: NSF1FunctionKey + index))
+            names[code] = "F\(index + 1)"
         }
-        return keys
+        return names
     }()
 
     /// The character a key produces on the current keyboard layout, without modifiers.

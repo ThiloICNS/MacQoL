@@ -133,7 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // Quick Actions (Clipboard History, OCR, Pin); key equivalents show the current shortcuts
+        // Quick Actions (Clipboard History, OCR, Pin); refreshMenuState adds the current shortcuts to the titles
         openClipHistoryItem = makeItem("Clipboard History…", action: #selector(openClipboardHistory))
         captureOCRItem = makeItem("Extract Text via OCR…", action: #selector(triggerOCR))
         pinAreaItem = makeItem("Pin Screen Area…", action: #selector(triggerPinArea))
@@ -221,17 +221,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    /// Shows `action`'s current shortcut right-aligned in the menu, or nothing if it has none or is off.
-    private func showShortcut(of action: HotkeyAction, on item: NSMenuItem) {
-        if action.isFeatureEnabled,
-           let combo = Settings.shared.shortcut(for: action),
-           let equivalent = combo.menuKeyEquivalent {
-            item.keyEquivalent = equivalent.key
-            item.keyEquivalentModifierMask = equivalent.modifiers
-        } else {
-            item.keyEquivalent = ""
-            item.keyEquivalentModifierMask = []
+    /// `base` with `action`'s current shortcut appended, e.g. "Clipboard History… (⌃⌥V)".
+    /// Shown as text on purpose: as a live key equivalent, pressing the shortcut while this menu is open
+    /// could fire both the menu item and the global shortcut (and toggle Pause twice).
+    private func title(_ base: String, showing action: HotkeyAction) -> String {
+        guard action.isFeatureEnabled, let combo = Settings.shared.shortcut(for: action) else {
+            return base
         }
+        return "\(base) (\(combo.displayString))"
     }
 
     private func updateStatusIcon() {
@@ -269,8 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusMenuItem.isEnabled = true
         }
 
-        pauseItem.title = paused ? "Resume MacQoL" : "Pause MacQoL"
-        showShortcut(of: .togglePause, on: pauseItem)
+        pauseItem.title = title(paused ? "Resume MacQoL" : "Pause MacQoL", showing: .togglePause)
 
         // "Disable in <App>" for whichever app is in front (opening this menu doesn't change that)
         if let app = NSWorkspace.shared.frontmostApplication,
@@ -285,9 +281,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             excludeAppItem.isHidden = true
         }
 
-        showShortcut(of: .clipboardHistory, on: openClipHistoryItem)
-        showShortcut(of: .extractText, on: captureOCRItem)
-        showShortcut(of: .pinArea, on: pinAreaItem)
+        openClipHistoryItem.title = title("Clipboard History…", showing: .clipboardHistory)
+        captureOCRItem.title = title("Extract Text via OCR…", showing: .extractText)
+        pinAreaItem.title = title("Pin Screen Area…", showing: .pinArea)
 
         let pinCount = ScreenToolsManager.shared.activePinCount
         closeAllPinsItem.isHidden = (pinCount == 0)

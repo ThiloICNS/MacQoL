@@ -163,6 +163,11 @@ final class ClipboardManager {
             return
         }
 
+        // Copies made in an excluded app (or just before switching away from one) stay out of the history
+        if Settings.shared.skipClipboardHistoryForExcludedApps && FeatureGate.shared.mayCopyComeFromExcludedApp() {
+            return
+        }
+
         let appName = NSWorkspace.shared.frontmostApplication?.localizedName
         let copiedAt = Date()
 
@@ -274,8 +279,13 @@ final class ClipboardManager {
             return nil
         }
         let dir = appSupport.appendingPathComponent("MacQoL", isDirectory: true)
+        let file = dir.appendingPathComponent("clipboard_history.json")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("clipboard_history.json")
+        // Only this user may read the history. Set explicitly: the folder and file may come from an earlier
+        // version, which used the default 0755/0644.
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        return file
     }()
 
     /// Coalesces bursts of changes into one write. The snapshot is taken when the write fires, so an
@@ -299,6 +309,8 @@ final class ClipboardManager {
         workQueue.async {
             if let data = try? JSONEncoder().encode(textOnly) {
                 try? data.write(to: url, options: .atomic)
+                // An atomic write replaces the file, so restrict it again after every write
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             }
         }
     }

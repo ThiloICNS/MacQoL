@@ -7,7 +7,7 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 ## Features
 
 ### Clipboard & Screen Tools
-- **Clipboard History (`⌃⌥V`):** Instant searchable history of the last 80 copied text & image items (automatically ignores passwords/concealed clipboard items). The newest 60 text items are kept across restarts; images are kept until you quit. Text copies larger than 1 MB are skipped.
+- **Clipboard History (`⌃⌥V`):** Instant searchable history of the last 80 copied text & image items (automatically ignores passwords/concealed clipboard items). The newest 60 text items are kept across restarts, in a file only your user account can read; images are kept until you quit. Text copies larger than 1 MB are skipped.
   - `↵` Paste · `⇧↵` Paste as Plain Text · `⌘⌫` Delete item · `⎋` Close
 - **Instant Screen OCR (`⇧⌘2`):** Select any area on screen (videos, slides, PDFs, images) to extract text locally via Apple Vision and copy it straight to the clipboard.
 - **Pinned Screenshots (`⇧⌘6`):** Select any area on screen to float it always-on-top right where you captured it.
@@ -35,7 +35,7 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 ### Settings, Pause & Excluded Apps
 - **Settings window (`⌘,` in the menu):** every feature switch, plus customizable shortcuts. Click a shortcut field and press the new combination; `⌫` clears it, `⎋` cancels. Combinations already used by another action, or using only `⌥`/`⌥⇧` (which macOS needs for typing), are refused, and one that macOS won't register is flagged.
 - **Pause MacQoL:** from the menu (or a shortcut you assign) switches off all shortcuts and the mouse and window features until you resume. Clipboard history and Keep Awake keep running. MacQoL always starts unpaused.
-- **Excluded apps:** while an excluded app is in front, MacQoL's shortcuts and mouse and window features are off, so the app gets your keys and clicks unchanged. Add apps in **Settings → Excluded Apps**, or use **Disable in ‹App›** in the menu for the app in front.
+- **Excluded apps:** while an excluded app is in front, MacQoL's shortcuts and mouse and window features are off, so the app gets your keys and clicks unchanged. Copies made in an excluded app also stay out of the clipboard history (this can be switched off). Add apps in **Settings → Excluded Apps**, or use **Disable in ‹App›** in the menu for the app in front.
 
 ## Permissions
 - **Accessibility:** needed for the mouse and window features and for shortcuts that act on other apps (pasting, moving windows); those shortcuts stay inactive until it's granted, so their keys reach your apps unchanged. MacQoL only watches mouse events; it never sees what you type, because shortcuts are registered as system hot keys.
