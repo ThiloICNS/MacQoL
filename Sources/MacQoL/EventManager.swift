@@ -1,6 +1,5 @@
 import Cocoa
 import ApplicationServices
-import Carbon
 
 final class EventManager {
     private var eventTap: CFMachPort?
@@ -25,6 +24,10 @@ final class EventManager {
     private var modDragWindow: AXUIElement?
     private var modDragInitialFrame: CGRect?
     private var modDragStartPoint: CGPoint = .zero
+    /// The press's modifiers, and whether the mouse has moved since: a press that never becomes a drag is
+    /// a plain ⌃⌘-click (Xcode's "jump to definition", say), which goes to the app on release
+    private var modDragFlags: CGEventFlags = []
+    private var modDragHasMoved = false
 
     // Titlebar drag-to-snap state
     private var trackedWindow: AXUIElement?
@@ -32,6 +35,11 @@ final class EventManager {
     /// The window server's ID and frame for the tracked window at mouse-down, to spot it moving
     private var trackedWindowID: CGWindowID?
     private var initialServerFrame: CGRect?
+    /// Checks made so far for whether the tracked window is moving (a fast flick can cover the
+    /// give-up distance in one or two)
+    private var dragChecks = 0
+    /// The size an unsnap during this drag asked for, to make sure it took once the drag is over
+    private var unsnapTargetSize: CGSize?
     private var mouseDownPoint: CGPoint = .zero
     private var isConfirmedWindowDrag = false
     private var activeSnap: (SnapZone, NSScreen)?
@@ -203,7 +211,7 @@ final class EventManager {
                 return nil
             }
             if modDragMode == .move {
-                resetModifierDragState()
+                finishModifierDrag(button: .left)
                 return nil
             }
             handleLeftMouseUp()
@@ -223,7 +231,7 @@ final class EventManager {
 
         case .rightMouseUp:
             if modDragMode == .resize {
-                resetModifierDragState()
+                finishModifierDrag(button: .right)
                 return nil
             }
             return Unmanaged.passUnretained(event)
@@ -285,38 +293,21 @@ final class EventManager {
 
     // MARK: - 2. Mouse Side Buttons (Back / Forward)
 
-    private func isGermanKeyboardLayout() -> Bool {
-        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-              let idPtr = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else {
-            return false
-        }
-        let id = Unmanaged<CFString>.fromOpaque(idPtr).takeUnretainedValue() as String
-        return id.localizedCaseInsensitiveContains("German")
-    }
-
     private func handleOtherMouseDown(_ event: CGEvent) -> Bool {
         guard Settings.shared.mouseSideButtons, !FeatureGate.shared.isSuspended else { return false }
         let button = event.getIntegerValueField(.mouseEventButtonNumber)
 
         // Button 3 = Side Back, Button 4 = Side Forward
         guard button == 3 || button == 4 else { return false }
+        // Decided now, so the release is only held back when this press is: other apps get both unchanged
+        let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        guard SideButtons.handles(bundleID) else { return false }
         let isBack = (button == 3)
         swallowedSideButton = button
 
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
-
-            if bundleID == "com.apple.finder" {
-                // Finder uses ⌘Ö / ⌘Ä on German layouts, ⌘[ / ⌘] on US/ANSI layouts
-                if self.isGermanKeyboardLayout() {
-                    SyntheticKeys.post(keyCode: isBack ? 41 : 39, flags: .maskCommand)
-                } else {
-                    SyntheticKeys.post(keyCode: isBack ? 33 : 30, flags: .maskCommand)
-                }
-            } else {
-                // ⌘← / ⌘→ works across all browsers and keyboard layouts
-                SyntheticKeys.post(keyCode: isBack ? 123 : 124, flags: .maskCommand)
+        DispatchQueue.main.async {
+            if let stroke = SideButtons.keystroke(for: bundleID, back: isBack, layout: SideButtons.currentLayout()) {
+                SyntheticKeys.post(keyCode: stroke.keyCode, flags: stroke.flags)
             }
         }
         return true
@@ -330,7 +321,7 @@ final class EventManager {
         return mods == [.maskControl, .maskCommand]
     }
 
-    private func beginModifierDrag(mode: ModifierDragMode, at loc: CGPoint) -> Bool {
+    private func beginModifierDrag(mode: ModifierDragMode, at loc: CGPoint, flags: CGEventFlags) -> Bool {
         guard let hit = AccessibilityHelper.element(atQuartzPoint: loc),
               let window = AccessibilityHelper.windowElement(from: hit),
               let winFrame = AccessibilityHelper.frame(of: window) else {
@@ -344,12 +335,35 @@ final class EventManager {
         modDragWindow = window
         modDragInitialFrame = winFrame
         modDragStartPoint = loc
+        modDragFlags = flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
+        modDragHasMoved = false
         return true
+    }
+
+    /// Whether the mouse has moved far enough from the ⌃⌘ press for it to be a drag (remembered once true).
+    private func modifierDragHasStarted(at loc: CGPoint) -> Bool {
+        if !modDragHasMoved && hypot(loc.x - modDragStartPoint.x, loc.y - modDragStartPoint.y) >= 3 {
+            modDragHasMoved = true
+        }
+        return modDragHasMoved
+    }
+
+    /// Ends a ⌃⌘ press. If it never became a drag, it was a plain ⌃⌘-click: MacQoL held the press back
+    /// in case it became one, so hand the click to the app now.
+    private func finishModifierDrag(button: CGMouseButton) {
+        let wasClick = !modDragHasMoved
+        let point = modDragStartPoint
+        let flags = modDragFlags
+        resetModifierDragState()
+        if wasClick {
+            Log.windows.notice("⌃⌘-click without a drag: passing the click on to the app")
+            SyntheticMouse.click(at: point, button: button, flags: flags)
+        }
     }
 
     private func handleRightMouseDown(_ event: CGEvent) -> Bool {
         guard !FeatureGate.shared.isSuspended, isModifierDragActive(event.flags) else { return false }
-        return beginModifierDrag(mode: .resize, at: event.location)
+        return beginModifierDrag(mode: .resize, at: event.location, flags: event.flags)
     }
 
     private func handleRightMouseDragged(_ event: CGEvent) -> Bool {
@@ -359,6 +373,7 @@ final class EventManager {
             return false
         }
         let loc = event.location
+        guard modifierDragHasStarted(at: loc) else { return true }
         let newW = max(220, initial.width + (loc.x - modDragStartPoint.x))
         let newH = max(140, initial.height + (loc.y - modDragStartPoint.y))
         AccessibilityHelper.setSize(CGSize(width: newW, height: newH), of: window)
@@ -369,6 +384,8 @@ final class EventManager {
         modDragMode = nil
         modDragWindow = nil
         modDragInitialFrame = nil
+        modDragFlags = []
+        modDragHasMoved = false
     }
 
     // MARK: - 4. Double-Click Titlebar, Drag-to-Snap & Unsnap on Drag
@@ -394,7 +411,7 @@ final class EventManager {
 
         // ⌃⌘ + Left-Drag -> Move window from anywhere
         if clickCount == 1 && isModifierDragActive(event.flags) {
-            if beginModifierDrag(mode: .move, at: loc) {
+            if beginModifierDrag(mode: .move, at: loc, flags: event.flags) {
                 return true
             }
         }
@@ -438,6 +455,7 @@ final class EventManager {
            let window = modDragWindow,
            let initial = modDragInitialFrame {
             let loc = event.location
+            guard modifierDragHasStarted(at: loc) else { return true }
             let newOrigin = CGPoint(
                 x: initial.origin.x + (loc.x - modDragStartPoint.x),
                 y: initial.origin.y + (loc.y - modDragStartPoint.y)
@@ -460,6 +478,7 @@ final class EventManager {
             let now = CFAbsoluteTimeGetCurrent()
             guard now - lastDragCheckTime >= 0.025 else { return false }
             lastDragCheckTime = now
+            dragChecks += 1
 
             // Prefer the window server's live frame: the Accessibility frame comes from the app and lags
             // behind during a title bar drag, so the window used to look unmoved until MacQoL gave up
@@ -495,9 +514,10 @@ final class EventManager {
                         currentCursor: loc
                     ) {
                         initialWindowFrame = restored
+                        unsnapTargetSize = restored.size
                     }
                 }
-            } else if resized || mouseDist > 150 {
+            } else if resized || (mouseDist > 150 && dragChecks >= 3) {
                 if !resized {
                     // Not a window drag after all (e.g. a tab or a text selection in the title bar area)
                     Log.windows.debug("Stopped following a drag in \(AccessibilityHelper.appName(of: window), privacy: .public): the window didn't move after \(Int(mouseDist)) pt of mouse travel")
@@ -532,18 +552,19 @@ final class EventManager {
 
     private func handleLeftMouseUp() {
         defer { resetDragState() }
+        guard isConfirmedWindowDrag, let window = trackedWindow else { return }
 
-        guard Settings.shared.dragToSnap,
-              isConfirmedWindowDrag,
-              let (zone, screen) = activeSnap,
-              let window = trackedWindow else {
-            return
-        }
-
-        let origFrame = initialWindowFrame
-        DispatchQueue.main.async { [weak self] in
-            self?.previewOverlay.hide()
-            AccessibilityHelper.snap(window: window, to: zone, on: screen, originalFrame: origFrame)
+        if Settings.shared.dragToSnap, let (zone, screen) = activeSnap {
+            let origFrame = initialWindowFrame
+            DispatchQueue.main.async { [weak self] in
+                self?.previewOverlay.hide()
+                AccessibilityHelper.snap(window: window, to: zone, on: screen, originalFrame: origFrame)
+            }
+        } else if let size = unsnapTargetSize {
+            // Unsnapped during this drag: some apps (Firefox) only partly take a resize while a drag runs
+            DispatchQueue.main.async {
+                AccessibilityHelper.ensureSize(size, of: window)
+            }
         }
     }
 
@@ -552,6 +573,8 @@ final class EventManager {
         initialWindowFrame = nil
         trackedWindowID = nil
         initialServerFrame = nil
+        dragChecks = 0
+        unsnapTargetSize = nil
         isConfirmedWindowDrag = false
         if activeSnap != nil {
             activeSnap = nil

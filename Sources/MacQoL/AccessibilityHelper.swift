@@ -243,36 +243,52 @@ final class AccessibilityHelper {
         }
     }
 
-    /// Moves and resizes `window`.
+    /// How long window commands wait for an app; the event tap's hit-tests use the global 0.25 s.
+    private static let windowCommandTimeout: Float = 1.0
+
+    /// Moves and resizes `window`. `current`, if the caller knows it, is the window's frame right now.
     ///
     /// Window commands (shortcuts, double-click, snapping on drop) use `settle: true`: they get a longer
     /// Accessibility timeout than the event tap's hit-tests, and the frame is checked again shortly after
     /// and applied once more if the app hadn't taken it (some apps, e.g. Firefox, resize asynchronously).
     /// Calls made mid-drag, inside the event tap, pass `false` to stay quick.
-    /// How long window commands wait for an app; the event tap's hit-tests use the global 0.25 s.
-    private static let windowCommandTimeout: Float = 1.0
-
-    static func setFrame(_ rect: CGRect, of window: AXUIElement, settle: Bool = true) {
+    static func setFrame(_ rect: CGRect, of window: AXUIElement, settle: Bool = true, from current: CGRect? = nil) {
         if settle {
             AXUIElementSetMessagingTimeout(window, windowCommandTimeout)
         } else {
             // A drag has taken over this window: drop any pending settle check so it can't pull it back
             latestSettleCheck.removeValue(forKey: windowKey(for: window))
         }
-        applyFrame(rect, to: window, patient: settle)
+        applyFrame(rect, to: window, patient: settle, from: current)
         if settle {
             scheduleSettleCheck(for: rect, of: window)
         }
     }
 
-    /// Reliable macOS AX pattern: set position -> set size -> set position.
+    /// Sets size and position in three steps (the step repeated at the end catches apps that adjust one to
+    /// the other). A window that gets smaller is resized first and then moved, one that grows is moved first,
+    /// so it never sticks out past its target in between, onto another display, say.
     /// `patient`: window commands give the app the longer timeout; mid-drag calls keep the tap's short one.
-    private static func applyFrame(_ rect: CGRect, to window: AXUIElement, patient: Bool) {
+    private static func applyFrame(_ rect: CGRect, to window: AXUIElement, patient: Bool, from current: CGRect?) {
         withEnhancedUserInterfaceOff(for: window, patient: patient) {
-            setPosition(rect.origin, of: window)
-            setSize(rect.size, of: window)
-            setPosition(rect.origin, of: window)
+            let currentSize = current?.size ?? (patient ? frame(of: window)?.size : nil)
+            if shrinksFirst(from: currentSize, to: rect.size) {
+                setSize(rect.size, of: window)
+                setPosition(rect.origin, of: window)
+                setSize(rect.size, of: window)
+            } else {
+                setPosition(rect.origin, of: window)
+                setSize(rect.size, of: window)
+                setPosition(rect.origin, of: window)
+            }
         }
+    }
+
+    /// Whether going from `current` to `target` shrinks the window in both directions (then it's resized
+    /// before it's moved). With the current size unknown, it's moved first, as before.
+    static func shrinksFirst(from current: CGSize?, to target: CGSize) -> Bool {
+        guard let current else { return false }
+        return target.width <= current.width && target.height <= current.height
     }
 
     /// While an app's `AXEnhancedUserInterface` is on (assistive and automation tools switch it on), apps
@@ -293,15 +309,19 @@ final class AccessibilityHelper {
         }
         let attribute = "AXEnhancedUserInterface" as CFString
         var value: CFTypeRef?
+        let probeStart = CFAbsoluteTimeGetCurrent()
         let probe = AXUIElementCopyAttributeValue(app, attribute, &value)
         if probe == .cannotComplete {
-            if patient {
-                // A window command waited the full timeout: the app is hung, and every frame call would wait again
+            let waited = CFAbsoluteTimeGetCurrent() - probeStart
+            if appLooksHung(probe: probe, waited: waited, patient: patient) {
                 Log.windows.notice("Skipped a window change: \(appName(pid), privacy: .public) didn't answer within \(windowCommandTimeout) s")
                 return
             }
-            // Mid-drag the wait is short, and an app running its own window drag is busy rather than hung
-            Log.windows.notice("\(appName(pid), privacy: .public) was slow to answer during a drag; sending the window change anyway")
+            if waited >= 0.1 {
+                Log.windows.notice("\(appName(pid), privacy: .public) was slow to answer (\(Int(waited * 1000)) ms); sending the window change anyway")
+            } else {
+                Log.windows.debug("\(appName(pid), privacy: .public) can't report AXEnhancedUserInterface; sending the window change without it")
+            }
             body()
             return
         }
@@ -314,6 +334,14 @@ final class AccessibilityHelper {
         if wasOn {
             AXUIElementSetAttributeValue(app, attribute, kCFBooleanTrue)
         }
+    }
+
+    /// Whether a failed read means the app is hung. Some apps with their own Accessibility implementation
+    /// (Java, Qt) answer an attribute they don't know with an immediate .cannotComplete, so only a read that
+    /// waited out most of the timeout counts. Mid-drag the timeout is short and the app busy with the drag,
+    /// so a drag never treats an app as hung.
+    static func appLooksHung(probe: AXError, waited: CFTimeInterval, patient: Bool) -> Bool {
+        patient && probe == .cannotComplete && waited >= Double(windowCommandTimeout) / 2
     }
 
     private static func appName(_ pid: pid_t) -> String {
@@ -338,7 +366,7 @@ final class AccessibilityHelper {
             guard NSEvent.pressedMouseButtons == 0 else { return }
             if let actual = frame(of: window), !isApproximatelyEqual(actual, target, tolerance: 4) {
                 Log.windows.notice("Window frame didn't take (wanted \(Int(target.width))×\(Int(target.height)), got \(Int(actual.width))×\(Int(actual.height))); applying it again")
-                applyFrame(target, to: window, patient: true)
+                applyFrame(target, to: window, patient: true, from: actual)
             }
         }
     }
@@ -483,7 +511,7 @@ final class AccessibilityHelper {
             )
             let rawRestore = savedStates[key]?.originalFrame ?? fallback
             let targetRestore = sanitizeRestoreFrame(rawRestore, on: maxQuartz)
-            setFrame(targetRestore, of: window)
+            setFrame(targetRestore, of: window, from: currentFrame)
             savedStates.removeValue(forKey: key)
             return
         }
@@ -497,7 +525,7 @@ final class AccessibilityHelper {
             originalToKeep = currentFrame
         }
 
-        setFrame(maxQuartz, of: window)
+        setFrame(maxQuartz, of: window, from: currentFrame)
         let settledNow = frame(of: window) ?? maxQuartz
         savedStates[key] = SavedWindowState(
             originalFrame: originalToKeep,
@@ -516,7 +544,7 @@ final class AccessibilityHelper {
         }
         let maxQuartz = appKitToQuartz(screen.visibleFrame)
         let restored = sanitizeRestoreFrame(saved.originalFrame, on: maxQuartz)
-        setFrame(restored, of: window)
+        setFrame(restored, of: window, from: currentFrame)
         savedStates.removeValue(forKey: key)
         return true
     }
@@ -530,11 +558,18 @@ final class AccessibilityHelper {
         currentCursor: CGPoint
     ) -> CGRect? {
         let key = windowKey(for: window)
-        guard let rawSaved = savedStates[key]?.originalFrame,
+        guard let state = savedStates[key],
               let screen = screen(containingQuartzPoint: currentCursor) else {
             Log.windows.debug("Window drag in \(appName(of: window), privacy: .public): no saved size to restore")
             return nil
         }
+        // Resized by hand (or changed otherwise) since MacQoL snapped it: the saved size is stale
+        guard isStillAsSnapped(current: initialFrame, applied: state.appliedFrame) else {
+            Log.windows.notice("Window drag in \(appName(of: window), privacy: .public): not unsnapping, it changed since it was snapped (now \(Int(initialFrame.width))×\(Int(initialFrame.height)), snapped \(Int(state.appliedFrame.width))×\(Int(state.appliedFrame.height)))")
+            savedStates.removeValue(forKey: key)
+            return nil
+        }
+        let rawSaved = state.originalFrame
 
         let visibleQuartz = appKitToQuartz(screen.visibleFrame)
         let saved = sanitizeRestoreFrame(rawSaved, on: visibleQuartz)
@@ -556,9 +591,32 @@ final class AccessibilityHelper {
 
         savedStates.removeValue(forKey: key)
         // Mid-drag, inside the event tap: no settle check (it would fight the drag)
-        setFrame(restored, of: window, settle: false)
+        setFrame(restored, of: window, settle: false, from: initialFrame)
         logUnsnapOutcome(of: window, wanted: restored)
         return restored
+    }
+
+    /// Whether a window still has the size MacQoL gave it when snapping (24 pt slack, for apps that round
+    /// their size). After a display change the applied frame is unknown (`.null`) and counts as changed.
+    static func isStillAsSnapped(current: CGRect, applied: CGRect) -> Bool {
+        guard !applied.isNull else { return false }
+        return abs(current.width - applied.width) <= 24 && abs(current.height - applied.height) <= 24
+    }
+
+    /// After a drag that unsnapped `window`, gives it `size` if it hasn't fully taken it: apps that run their
+    /// own window drag (Firefox) may only partly apply a resize made mid-drag. Only the size is set, because
+    /// the app's reported position can still lag behind where the drag left the window.
+    static func ensureSize(_ size: CGSize, of window: AXUIElement) {
+        AXUIElementSetMessagingTimeout(window, windowCommandTimeout)
+        defer { AXUIElementSetMessagingTimeout(window, 0) }
+        guard let current = frame(of: window)?.size,
+              abs(current.width - size.width) > 4 || abs(current.height - size.height) > 4 else {
+            return
+        }
+        Log.windows.notice("Unsnap size hadn't fully taken during the drag (\(Int(current.width))×\(Int(current.height)), wanted \(Int(size.width))×\(Int(size.height))); setting it again")
+        withEnhancedUserInterfaceOff(for: window, patient: true) {
+            setSize(size, of: window)
+        }
     }
 
     /// Records whether the app took the unsnap size. Apps that run their own window drag (Firefox, Chromium)
@@ -580,7 +638,7 @@ final class AccessibilityHelper {
 
     static func snap(window: AXUIElement, to zone: SnapZone, on screen: NSScreen, originalFrame: CGRect?) {
         let targetQuartz = appKitToQuartz(zone.targetAppKitFrame(on: screen))
-        setFrame(targetQuartz, of: window)
+        setFrame(targetQuartz, of: window, from: originalFrame)
         let settled = frame(of: window) ?? targetQuartz
         if let orig = originalFrame {
             saveFrameIfNeeded(orig, applied: settled, for: window, on: screen)
@@ -623,7 +681,7 @@ final class AccessibilityHelper {
             width: targetSize.width,
             height: targetSize.height
         )
-        setFrame(centered, of: window)
+        setFrame(centered, of: window, from: currentFrame)
     }
 
     static func restoreOrCenterFocusedWindow() {
@@ -636,8 +694,16 @@ final class AccessibilityHelper {
         }
     }
 
+    /// Indices of `frames` (AppKit screen frames) from left to right; ties, as with stacked displays, go
+    /// bottom to top.
+    static func leftToRightOrder(of frames: [CGRect]) -> [Int] {
+        frames.indices.sorted { (frames[$0].minX, frames[$0].minY) < (frames[$1].minX, frames[$1].minY) }
+    }
+
+    /// `direction` -1 moves to the display on the left, +1 to the one on the right (wrapping around).
     static func moveFocusedWindowToScreen(direction: Int) {
-        let screens = NSScreen.screens
+        // Spatial order, not the system's display list order (which only matters from three displays on)
+        let screens = leftToRightOrder(of: NSScreen.screens.map(\.frame)).map { NSScreen.screens[$0] }
         guard screens.count > 1,
               let window = focusedWindow(),
               isResizableStandardWindow(window),
@@ -664,7 +730,7 @@ final class AccessibilityHelper {
         let newX = max(dstVisible.minX, min(dstVisible.maxX - newW, floor(dstVisible.minX + dstVisible.width * relX)))
         let newY = max(dstVisible.minY, min(dstVisible.maxY - newH, floor(dstVisible.minY + dstVisible.height * relY)))
 
-        setFrame(CGRect(x: newX, y: newY, width: newW, height: newH), of: window)
+        setFrame(CGRect(x: newX, y: newY, width: newW, height: newH), of: window, from: currentFrame)
     }
 
     private static func isApproximatelyEqual(_ a: CGRect, _ b: CGRect, tolerance: CGFloat) -> Bool {

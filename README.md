@@ -17,19 +17,19 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 ### Window Management
 - **Double-Click Titlebar to Maximize / Restore:** Uses stable `CGWindowID` tracking to reliably toggle between maximized and original window size.
 - **Drag-to-Edge Window Snapping:** Drag a window to the top edge (maximize), left/right edges (halves), or screen corners (quarters) with a translucent preview overlay.
-- **Unsnap Window on Drag:** Dragging a snapped/maximized window away automatically restores its previous size under the cursor.
-- **Modifier + Drag (`⌃⌘`):** Hold `⌃⌘` + left-drag anywhere in a window to move it, or `⌃⌘` + right-drag to resize it.
+- **Unsnap Window on Drag:** Dragging a snapped/maximized window away automatically restores its previous size under the cursor (unless you've resized it by hand since).
+- **Modifier + Drag (`⌃⌘`):** Hold `⌃⌘` + left-drag anywhere in a window to move it, or `⌃⌘` + right-drag to resize it. A `⌃⌘`-click without dragging still reaches the app (e.g. Xcode's jump to definition).
 - **Keyboard Shortcuts:**
   - `⌃⌥←` / `⌃⌥→` — Left / Right half
   - `⌃⌥↑` — Maximize
   - `⌃⌥↓` — Restore previous size (or center)
   - `⌃⌥C` — Center window
-  - `⌃⌥⌘←` / `⌃⌥⌘→` — Move window to previous / next monitor
+  - `⌃⌥⌘←` / `⌃⌥⌘→` — Move window to the display on the left / right
 
 ### Mouse & Keep Awake
 - **Mouse-Only Scroll Wheel Inversion:** Reverses vertical scrolling only for discrete mouse scroll wheels (`scrollWheelEventIsContinuous == 0`), leaving the Trackpad untouched.
 - **Smooth Mouse Scrolling:** 120Hz exponential-decay interpolation for notched mouse wheels (0% idle CPU).
-- **Mouse Side Buttons:** Layout-aware mapping of mouse buttons 4 & 5 to Back and Forward (`⌘←`/`⌘→` in browsers, `⌘Ö`/`⌘Ä` or `⌘[`/`⌘]` in Finder).
+- **Mouse Side Buttons:** Mouse buttons 4 & 5 go Back and Forward in Safari and Finder: `⌘[`/`⌘]` where the keyboard layout has plain `[` `]` keys, otherwise `⌘←`/`⌘→` in Safari and `⌘Ö`/`⌘Ä` in Finder (German-style layouts such as "ABC – QWERTZ"). Other apps get the buttons unchanged: Chrome, Firefox and other browsers handle them themselves.
 - **Keep Awake:** Native `IOPMAssertion` to prevent display/system sleep (Indefinitely, 30m, 1h, 2h) with a coffee-cup menu bar indicator.
 
 ### Settings, Pause & Excluded Apps

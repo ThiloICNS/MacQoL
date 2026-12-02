@@ -1,5 +1,22 @@
 import Cocoa
 
+/// Posts synthetic mouse clicks, tagged like `SyntheticKeys` so MacQoL's own event tap passes them through.
+enum SyntheticMouse {
+    /// A click (press and release) of `button` with `flags`, at `point` (Quartz coordinates).
+    static func click(at point: CGPoint, button: CGMouseButton, flags: CGEventFlags) {
+        let types: [CGEventType] = button == .right ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+        for type in types {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button) else {
+                continue
+            }
+            event.flags = flags
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            event.setIntegerValueField(.eventSourceUserData, value: SmoothScroller.syntheticEventTag)
+            event.post(tap: .cghidEventTap)
+        }
+    }
+}
+
 /// Posts synthetic keystrokes, tagged so MacQoL's own event tap passes them through untouched.
 enum SyntheticKeys {
     static func post(keyCode: CGKeyCode, flags: CGEventFlags) {
