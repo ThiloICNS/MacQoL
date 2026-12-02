@@ -182,7 +182,7 @@ final class PinnedScreenshotWindow: NSObject {
         copyImg.target = self
         menu.addItem(copyImg)
 
-        let ocrItem = NSMenuItem(title: "Extract Text (OCR)", action: #selector(extractOCR), keyEquivalent: "")
+        let ocrItem = NSMenuItem(title: "Extract Text or QR Code", action: #selector(extractOCR), keyEquivalent: "")
         ocrItem.target = self
         menu.addItem(ocrItem)
 

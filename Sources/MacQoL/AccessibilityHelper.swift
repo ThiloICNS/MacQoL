@@ -17,10 +17,14 @@ final class AccessibilityHelper {
         return element
     }()
 
-    private struct SavedWindowState {
+    struct SavedWindowState: Equatable {
+        /// The frame before MacQoL first snapped or maximized the window (what Restore goes back to).
         var originalFrame: CGRect
+        /// Where the window settled after MacQoL's last change.
         var appliedFrame: CGRect
         var screenVisibleQuartz: CGRect
+        /// Whether that last change maximized the window (rather than snapping it to a half, third or quarter).
+        var appliedIsMaximized: Bool
     }
 
     /// Cache of pre-maximize/pre-snap frames keyed by stable window ID.
@@ -99,19 +103,146 @@ final class AccessibilityHelper {
         return result == .success ? element : nil
     }
 
-    static func focusedWindow() -> AXUIElement? {
-        var appRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute as CFString, &appRef) == .success,
-              let appRef else {
+    // MARK: - The window keyboard commands act on
+
+    /// What one way of finding the window for a keyboard command came up with.
+    enum WindowLookup<Window> {
+        /// It named this window.
+        case window(Window)
+        /// It named none, for this reason (for the log).
+        case none(String)
+        /// The app didn't answer: stop rather than wait for it again.
+        case unresponsive(String)
+    }
+
+    /// Tries `lookups` in order. The first one that names a window decides: that window is used if it's
+    /// eligible (`ineligibility` gives nil), and otherwise none is, so that a focused panel or fixed-size
+    /// dialog never sends the command to a window behind it. Only a lookup that names no window falls
+    /// through to the next. Returns the window, the lookup that found it, and notes for the log.
+    static func resolveWindow<Window>(
+        _ lookups: [(name: String, find: () -> WindowLookup<Window>)],
+        ineligibility: (Window) -> String?
+    ) -> (window: Window?, foundBy: String?, notes: [String]) {
+        var notes: [String] = []
+        for lookup in lookups {
+            switch lookup.find() {
+            case .window(let window):
+                if let reason = ineligibility(window) {
+                    notes.append("\(lookup.name) can't be moved and resized (\(reason))")
+                    return (nil, nil, notes)
+                }
+                return (window, lookup.name, notes)
+            case .none(let reason):
+                notes.append("\(lookup.name): \(reason)")
+            case .unresponsive(let reason):
+                notes.append("\(lookup.name): \(reason)")
+                return (nil, nil, notes)
+            }
+        }
+        return (nil, nil, notes)
+    }
+
+    /// The window keyboard commands act on: the frontmost app's focused window. If the app reports none,
+    /// its main window, and failing that its frontmost window on screen, found by hit-testing the way a
+    /// title-bar double-click finds a window. Returns it with how it was found, for the log; coming up
+    /// empty is logged here.
+    private static func windowForKeyboardCommand() -> (window: AXUIElement, foundBy: String, app: String)? {
+        guard let app = NSWorkspace.shared.frontmostApplication else {
+            Log.windows.notice("Window shortcut: no app is in front")
             return nil
         }
-        let app = appRef as! AXUIElement
-        var winRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
-              let winRef else {
+        let pid = app.processIdentifier
+        let name = appName(pid)
+        // A precaution: an Accessibility request from MacQoL's main thread to MacQoL itself may have to wait
+        // for that same thread, so its own windows are left alone
+        guard pid != ProcessInfo.processInfo.processIdentifier else {
+            Log.windows.notice("Window shortcut: MacQoL's own window is in front; left alone")
             return nil
         }
-        return (winRef as! AXUIElement)
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, windowCommandTimeout)
+        let result = resolveWindow([
+            (name: "focused window", find: { windowAttribute(kAXFocusedWindowAttribute, of: appElement) }),
+            (name: "main window", find: { windowAttribute(kAXMainWindowAttribute, of: appElement) }),
+            (name: "front window on screen", find: { frontWindowOnScreen(of: pid) }),
+        ], ineligibility: ineligibility(of:))
+        let notes = result.notes.isEmpty ? "" : " (\(result.notes.joined(separator: "; ")))"
+        guard let window = result.window, let foundBy = result.foundBy else {
+            Log.windows.notice("Window shortcut in \(name, privacy: .public): no window to act on\(notes, privacy: .public)")
+            return nil
+        }
+        return (window, foundBy + notes, name)
+    }
+
+    private static func windowAttribute(_ attribute: String, of app: AXUIElement) -> WindowLookup<AXUIElement> {
+        var value: CFTypeRef?
+        let start = CFAbsoluteTimeGetCurrent()
+        let error = AXUIElementCopyAttributeValue(app, attribute as CFString, &value)
+        guard error == .success else {
+            if appLooksHung(probe: error, waited: CFAbsoluteTimeGetCurrent() - start, patient: true) {
+                return .unresponsive("no answer within \(windowCommandTimeout) s")
+            }
+            return .none("error \(error.rawValue)")
+        }
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return .none("none reported")
+        }
+        return .window(value as! AXUIElement)
+    }
+
+    /// The app's frontmost normal window on screen, as the window server orders them, as an Accessibility
+    /// element. It's found by hit-testing inside that window (near the top, then the middle); only a hit in
+    /// that very window counts, not one in a window in front of it.
+    private static func frontWindowOnScreen(of pid: pid_t) -> WindowLookup<AXUIElement> {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] ?? []
+        let front = list.lazy.compactMap { info -> (id: CGWindowID, bounds: CGRect)? in
+            guard (info[kCGWindowOwnerPID as String] as? pid_t) == pid,
+                  (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let id = info[kCGWindowNumber as String] as? CGWindowID,
+                  let dict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let bounds = CGRect(dictionaryRepresentation: dict as CFDictionary),
+                  bounds.width >= 100, bounds.height >= 100 else {
+                return nil
+            }
+            return (id, bounds)
+        }.first
+        guard let front else {
+            return .none("none on screen")
+        }
+        for point in [CGPoint(x: front.bounds.midX, y: front.bounds.minY + 12),
+                      CGPoint(x: front.bounds.midX, y: front.bounds.midY)] {
+            if let hit = element(atQuartzPoint: point),
+               let window = windowElement(from: hit),
+               windowID(of: window) == front.id {
+                return .window(window)
+            }
+        }
+        return .none("window \(front.id) not reached by a hit-test")
+    }
+
+    /// The window a keyboard command acts on, with its frame and display. Logged either way: which window
+    /// it is and where, or why there is none (otherwise the shortcut would do nothing, without a trace).
+    private static func keyboardCommandTarget() -> (window: AXUIElement, frame: CGRect, screen: NSScreen)? {
+        guard let found = windowForKeyboardCommand() else {
+            return nil
+        }
+        let window = found.window
+        guard let frame = frame(of: window) else {
+            var value: CFTypeRef?
+            let position = AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &value).rawValue
+            let size = AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &value).rawValue
+            Log.windows.notice("Window shortcut in \(found.app, privacy: .public): couldn't read the frame of the \(found.foundBy, privacy: .public) (position: error \(position), size: error \(size))")
+            return nil
+        }
+        guard let screen = screen(containingQuartzRect: frame) else {
+            Log.windows.notice("Window shortcut in \(found.app, privacy: .public): no display for the window at \(Int(frame.minX)), \(Int(frame.minY))")
+            return nil
+        }
+        let id = windowID(of: window).map { String($0) } ?? "unknown"
+        Log.windows.notice("Window shortcut in \(found.app, privacy: .public): acting on the \(found.foundBy, privacy: .public), window \(id, privacy: .public) at \(Int(frame.minX)), \(Int(frame.minY)), \(Int(frame.width))×\(Int(frame.height))")
+        return (window, frame, screen)
     }
 
     static func role(of element: AXUIElement) -> String? {
@@ -162,12 +293,21 @@ final class AccessibilityHelper {
     }
 
     static func isResizableStandardWindow(_ window: AXUIElement) -> Bool {
+        ineligibility(of: window) == nil
+    }
+
+    /// Why MacQoL can't move and resize `window`, or nil if it can: it has to be a standard window (not a
+    /// panel, dialog or sheet) whose size can be set.
+    static func ineligibility(of window: AXUIElement) -> String? {
         if let sr = subrole(of: window), sr != (kAXStandardWindowSubrole as String) {
-            return false
+            return sr
         }
         var isSettable: DarwinBoolean = false
         let err = AXUIElementIsAttributeSettable(window, kAXSizeAttribute as CFString, &isSettable)
-        return err == .success && isSettable.boolValue
+        guard err == .success else {
+            return "size unavailable, error \(err.rawValue)"
+        }
+        return isSettable.boolValue ? nil : "fixed size"
     }
 
     /// Determines whether a click at `point` landed on a non-interactive part of a window's titlebar.
@@ -320,14 +460,14 @@ final class AccessibilityHelper {
             if waited >= 0.1 {
                 Log.windows.notice("\(appName(pid), privacy: .public) was slow to answer (\(Int(waited * 1000)) ms); sending the window change anyway")
             } else {
-                Log.windows.debug("\(appName(pid), privacy: .public) can't report AXEnhancedUserInterface; sending the window change without it")
+                Log.windows.notice("\(appName(pid), privacy: .public) can't report AXEnhancedUserInterface; sending the window change without it")
             }
             body()
             return
         }
         let wasOn = probe == .success && (value as? Bool) == true
         if wasOn {
-            Log.windows.debug("\(appName(pid), privacy: .public) has AXEnhancedUserInterface on; switched off for the window change")
+            Log.windows.notice("\(appName(pid), privacy: .public) has AXEnhancedUserInterface on; switched off for the window change")
             AXUIElementSetAttributeValue(app, attribute, kCFBooleanFalse)
         }
         body()
@@ -463,22 +603,53 @@ final class AccessibilityHelper {
         savedStates[windowKey(for: window)]?.originalFrame
     }
 
-    static func saveFrameIfNeeded(_ frame: CGRect, applied: CGRect, for window: AXUIElement, on screen: NSScreen) {
+    /// Records a snap (or a maximize, `maximized`) of the window from `frame` to `applied`. An earlier
+    /// original frame is kept, so Restore goes back to the size before the first snap.
+    static func saveFrameIfNeeded(_ frame: CGRect, applied: CGRect, maximized: Bool, for window: AXUIElement, on screen: NSScreen) {
         let key = windowKey(for: window)
         let maxQuartz = appKitToQuartz(screen.visibleFrame)
-        if var existing = savedStates[key] {
-            existing.appliedFrame = applied
-            existing.screenVisibleQuartz = maxQuartz
-            savedStates[key] = existing
-            return
+        if let state = stateAfterChange(savedStates[key], from: frame, applied: applied, maximized: maximized, visible: maxQuartz) {
+            savedStates[key] = state
         }
-        if !isApproximatelyEqual(frame, maxQuartz, tolerance: 24) {
-            savedStates[key] = SavedWindowState(
-                originalFrame: frame,
-                appliedFrame: applied,
-                screenVisibleQuartz: maxQuartz
-            )
+    }
+
+    /// The saved state after MacQoL snaps or maximizes a window from `frame` to `applied`; nil (nothing to
+    /// save) for a first change that starts from an already maximized window.
+    static func stateAfterChange(
+        _ existing: SavedWindowState?,
+        from frame: CGRect,
+        applied: CGRect,
+        maximized: Bool,
+        visible: CGRect
+    ) -> SavedWindowState? {
+        if var state = existing {
+            state.appliedFrame = applied
+            state.screenVisibleQuartz = visible
+            state.appliedIsMaximized = maximized
+            return state
         }
+        guard !isApproximatelyEqual(frame, visible, tolerance: 24) else {
+            return nil
+        }
+        return SavedWindowState(originalFrame: frame, appliedFrame: applied, screenVisibleQuartz: visible, appliedIsMaximized: maximized)
+    }
+
+    /// Whether a title-bar double-click restores the window rather than maximizing it: only a maximized
+    /// window is restored, one that fills the visible frame or sits where MacQoL's last maximize left it
+    /// (apps that limit their size don't fill it). A window snapped to a half, third or quarter is maximized.
+    static func doubleClickRestores(current: CGRect, visible: CGRect, saved: SavedWindowState?) -> Bool {
+        let fillsVisibleFrame = abs(current.minX - visible.minX) <= 20 &&
+                                abs(current.minY - visible.minY) <= 24 &&
+                                abs(current.width - visible.width) <= 36 &&
+                                abs(current.height - visible.height) <= 44
+        if fillsVisibleFrame {
+            return true
+        }
+        guard let saved, saved.appliedIsMaximized, !saved.appliedFrame.isNull,
+              isApproximatelyEqual(saved.screenVisibleQuartz, visible, tolerance: 24) else {
+            return false
+        }
+        return isApproximatelyEqual(current, saved.appliedFrame, tolerance: 24)
     }
 
     static func toggleMaximize(window: AXUIElement) {
@@ -490,19 +661,8 @@ final class AccessibilityHelper {
         let maxQuartz = appKitToQuartz(screen.visibleFrame)
         let key = windowKey(for: window)
 
-        let matchesMax = abs(currentFrame.minX - maxQuartz.minX) <= 20 &&
-                         abs(currentFrame.minY - maxQuartz.minY) <= 24 &&
-                         abs(currentFrame.width - maxQuartz.width) <= 36 &&
-                         abs(currentFrame.height - maxQuartz.height) <= 44
-
-        var matchesAppliedOnSameScreen = false
-        if let saved = savedStates[key], !saved.appliedFrame.isNull {
-            let sameScreen = isApproximatelyEqual(saved.screenVisibleQuartz, maxQuartz, tolerance: 24)
-            matchesAppliedOnSameScreen = sameScreen && isApproximatelyEqual(currentFrame, saved.appliedFrame, tolerance: 24)
-        }
-
         // If already maximized on this screen -> restore to sanitized previous frame (or centered 75% fallback)
-        if matchesMax || matchesAppliedOnSameScreen {
+        if doubleClickRestores(current: currentFrame, visible: maxQuartz, saved: savedStates[key]) {
             let fallback = CGRect(
                 x: floor(maxQuartz.minX + maxQuartz.width * 0.125),
                 y: floor(maxQuartz.minY + maxQuartz.height * 0.11),
@@ -530,7 +690,8 @@ final class AccessibilityHelper {
         savedStates[key] = SavedWindowState(
             originalFrame: originalToKeep,
             appliedFrame: settledNow,
-            screenVisibleQuartz: maxQuartz
+            screenVisibleQuartz: maxQuartz,
+            appliedIsMaximized: true
         )
         refreshAppliedFrameLater(of: window, key: key)
     }
@@ -636,33 +797,58 @@ final class AccessibilityHelper {
         }
     }
 
+    /// The last zone MacQoL snapped each window to, and where the window ended up (refreshed once the app
+    /// has settled), so a repeated half shortcut can step to the next size.
+    private static var lastSnaps: [String: (zone: SnapZone, frame: CGRect)] = [:]
+
     static func snap(window: AXUIElement, to zone: SnapZone, on screen: NSScreen, originalFrame: CGRect?) {
         let targetQuartz = appKitToQuartz(zone.targetAppKitFrame(on: screen))
         setFrame(targetQuartz, of: window, from: originalFrame)
         let settled = frame(of: window) ?? targetQuartz
+        let key = windowKey(for: window)
+        lastSnaps[key] = (zone, settled)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard lastSnaps[key]?.zone == zone, let actual = frame(of: window) else { return }
+            lastSnaps[key] = (zone, actual)
+        }
         if let orig = originalFrame {
-            saveFrameIfNeeded(orig, applied: settled, for: window, on: screen)
-            refreshAppliedFrameLater(of: window, key: windowKey(for: window))
+            // Keeps an earlier saved original, so Restore goes back to the size before the first snap
+            saveFrameIfNeeded(orig, applied: settled, maximized: zone == .maximize, for: window, on: screen)
+            refreshAppliedFrameLater(of: window, key: key)
         }
     }
 
-    static func snapFocusedWindow(to zone: SnapZone) {
-        guard let window = focusedWindow(),
-              isResizableStandardWindow(window),
-              let currentFrame = frame(of: window),
-              let screen = screen(containingQuartzRect: currentFrame) else {
+    /// `cycle`: a repeated Left/Right Half steps through ½ → ⅔ → ⅓ (see `SnapZone.cycled`).
+    static func snapFocusedWindow(to zone: SnapZone, cycle: Bool = false) {
+        guard let (window, currentFrame, screen) = keyboardCommandTarget() else {
             return
         }
-        snap(window: window, to: zone, on: screen, originalFrame: currentFrame)
+        var target = zone
+        if cycle {
+            let last = lastSnaps[windowKey(for: window)]
+            let unchanged = last.map {
+                isStillAtLastSnap(currentFrame, settled: $0.frame, target: appKitToQuartz($0.zone.targetAppKitFrame(on: screen)))
+            } ?? false
+            target = SnapZone.cycled(zone, last: last?.zone, windowUnchanged: unchanged)
+        }
+        snap(window: window, to: target, on: screen, originalFrame: currentFrame)
+    }
+
+    /// Whether a window is still where MacQoL last snapped it: where it had settled when the snap was
+    /// recorded, or the zone's target frame. An app that resizes asynchronously (Firefox) may not have
+    /// settled yet at that point, and a quick repeated press must still count as a repeat.
+    static func isStillAtLastSnap(_ current: CGRect, settled: CGRect, target: CGRect) -> Bool {
+        isApproximatelyEqual(current, settled, tolerance: 24) || isApproximatelyEqual(current, target, tolerance: 24)
     }
 
     static func centerFocusedWindow() {
-        guard let window = focusedWindow(),
-              isResizableStandardWindow(window),
-              let currentFrame = frame(of: window),
-              let screen = screen(containingQuartzRect: currentFrame) else {
+        guard let (window, currentFrame, screen) = keyboardCommandTarget() else {
             return
         }
+        center(window, from: currentFrame, on: screen)
+    }
+
+    private static func center(_ window: AXUIElement, from currentFrame: CGRect, on screen: NSScreen) {
         let visible = appKitToQuartz(screen.visibleFrame)
         let targetSize: CGSize
         if isApproximatelyEqual(currentFrame, visible, tolerance: 36) {
@@ -685,12 +871,11 @@ final class AccessibilityHelper {
     }
 
     static func restoreOrCenterFocusedWindow() {
-        guard let window = focusedWindow(),
-              isResizableStandardWindow(window) else {
+        guard let (window, currentFrame, screen) = keyboardCommandTarget() else {
             return
         }
         if !restoreIfSaved(window: window) {
-            centerFocusedWindow()
+            center(window, from: currentFrame, on: screen)
         }
     }
 
@@ -704,12 +889,15 @@ final class AccessibilityHelper {
     static func moveFocusedWindowToScreen(direction: Int) {
         // Spatial order, not the system's display list order (which only matters from three displays on)
         let screens = leftToRightOrder(of: NSScreen.screens.map(\.frame)).map { NSScreen.screens[$0] }
-        guard screens.count > 1,
-              let window = focusedWindow(),
-              isResizableStandardWindow(window),
-              let currentFrame = frame(of: window),
-              let currentScreen = screen(containingQuartzRect: currentFrame),
-              let currentIndex = screens.firstIndex(of: currentScreen) else {
+        guard screens.count > 1 else {
+            Log.windows.notice("Move to display: only one display connected")
+            return
+        }
+        guard let (window, currentFrame, currentScreen) = keyboardCommandTarget() else {
+            return
+        }
+        guard let currentIndex = screens.firstIndex(of: currentScreen) else {
+            Log.windows.notice("Move to display: the window's display isn't in the display list")
             return
         }
 

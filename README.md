@@ -9,22 +9,27 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 ### Clipboard & Screen Tools
 - **Clipboard History (`⌃⌥V`):** Instant searchable history of the last 80 copied text & image items (automatically ignores passwords/concealed clipboard items). The newest 60 text items are kept across restarts, in a file only your user account can read; images are kept until you quit. Text copies larger than 1 MB are skipped.
   - `↵` Paste · `⇧↵` Paste as Plain Text · `⌘⌫` Delete item · `⎋` Close
-- **Instant Screen OCR (`⇧⌘2`):** Select any area on screen (videos, slides, PDFs, images) to extract text locally via Apple Vision and copy it straight to the clipboard.
+- **Extract Text or QR Code (`⇧⌘2`):** Select any area on screen (videos, slides, PDFs, images) to read it locally via Apple Vision and copy the result straight to the clipboard. QR codes (and Aztec, Data Matrix and PDF417 codes) are read too: a selection that is mostly a code copies its content, such as the link, and one with more text around it copies the text followed by the code's content.
 - **Pinned Screenshots (`⇧⌘6`):** Select any area on screen to float it always-on-top right where you captured it.
-  - Drag to move · Scroll to zoom (`30%–350%`) · `⌥`+Scroll to adjust opacity · Double-click (or `×`) to close · Right-click to copy image or run OCR.
+  - Drag to move · Scroll to zoom (`30%–350%`) · `⌥`+Scroll to adjust opacity · Double-click (or `×`) to close · Right-click to copy the image or extract its text or QR code.
+- **Color Picker (`⌃⌥P`):** Click anywhere on screen with the magnifier to copy that color as a hex code (`#RRGGBB`, sRGB). `⎋` cancels. Also in the menu as **Pick Color…**.
 - **Plain-Text Paste (`⇧⌘V`):** Strips formatting before pasting and restores the original rich clipboard afterwards, also when pressed several times in a row.
 
 ### Window Management
-- **Double-Click Titlebar to Maximize / Restore:** Uses stable `CGWindowID` tracking to reliably toggle between maximized and original window size.
+- **Double-Click Titlebar to Maximize / Restore:** Uses stable `CGWindowID` tracking to reliably toggle between maximized and original window size. A window snapped to a half, third or quarter is maximized too; double-clicking it again restores its size from before it was snapped.
 - **Drag-to-Edge Window Snapping:** Drag a window to the top edge (maximize), left/right edges (halves), or screen corners (quarters) with a translucent preview overlay.
 - **Unsnap Window on Drag:** Dragging a snapped/maximized window away automatically restores its previous size under the cursor (unless you've resized it by hand since).
 - **Modifier + Drag (`⌃⌘`):** Hold `⌃⌘` + left-drag anywhere in a window to move it, or `⌃⌘` + right-drag to resize it. A `⌃⌘`-click without dragging still reaches the app (e.g. Xcode's jump to definition).
 - **Keyboard Shortcuts:**
-  - `⌃⌥←` / `⌃⌥→` — Left / Right half
+  - `⌃⌥←` / `⌃⌥→` — Left / Right half. Press again to cycle through two thirds and one third of the screen (as long as you haven't moved or resized the window in between); this can be switched off in **Settings → General**.
+  - `⌃⌥⇧↑` / `⌃⌥⇧↓` — Top / Bottom half
+  - `⌃⌥U` / `⌃⌥I` / `⌃⌥J` / `⌃⌥K` — Top left / Top right / Bottom left / Bottom right quarter
+  - `⌃⌥F` — Center third
   - `⌃⌥↑` — Maximize
   - `⌃⌥↓` — Restore previous size (or center)
   - `⌃⌥C` — Center window
   - `⌃⌥⌘←` / `⌃⌥⌘→` — Move window to the display on the left / right
+  - Left / Right third and Left / Right two thirds have no default shortcut; assign one in **Settings → Shortcuts**.
 
 ### Mouse & Keep Awake
 - **Mouse-Only Scroll Wheel Inversion:** Reverses vertical scrolling only for discrete mouse scroll wheels (`scrollWheelEventIsContinuous == 0`), leaving the Trackpad untouched.
@@ -33,13 +38,13 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 - **Keep Awake:** Native `IOPMAssertion` to prevent display/system sleep (Indefinitely, 30m, 1h, 2h) with a coffee-cup menu bar indicator.
 
 ### Settings, Pause & Excluded Apps
-- **Settings window (`⌘,` in the menu):** every feature switch, plus customizable shortcuts. Click a shortcut field and press the new combination; `⌫` clears it, `⎋` cancels. Combinations already used by another action, or using only `⌥`/`⌥⇧` (which macOS needs for typing), are refused, and one that macOS won't register is flagged.
+- **Settings window (`⌘,` in the menu):** every feature switch, plus customizable shortcuts. Click a shortcut field and press the new combination; `⌫` clears it, `⎋` cancels. Combinations already used by another action, or using only `⌥`/`⌥⇧` (which macOS needs for typing), are refused, and one that macOS won't register is flagged. If an update brings a new default that you've already given to another action, your choice is kept and the new action starts without a shortcut.
 - **Pause MacQoL:** from the menu (or a shortcut you assign) switches off all shortcuts and the mouse and window features until you resume. Clipboard history and Keep Awake keep running. MacQoL always starts unpaused.
 - **Excluded apps:** while an excluded app is in front, MacQoL's shortcuts and mouse and window features are off, so the app gets your keys and clicks unchanged. Copies made in an excluded app also stay out of the clipboard history (this can be switched off). Add apps in **Settings → Excluded Apps**, or use **Disable in ‹App›** in the menu for the app in front.
 
 ## Permissions
 - **Accessibility:** needed for the mouse and window features and for shortcuts that act on other apps (pasting, moving windows); those shortcuts stay inactive until it's granted, so their keys reach your apps unchanged. MacQoL only watches mouse events; it never sees what you type, because shortcuts are registered as system hot keys.
-- **Screen Recording:** OCR and pins capture the screen with macOS's `screencapture` tool. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
+- **Screen Recording:** text and QR code extraction and pins capture the screen with macOS's `screencapture` tool. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
 
 ## Requirements
 - macOS 13 Ventura or later.

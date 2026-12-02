@@ -15,7 +15,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private weak var appToReactivate: NSRunningApplication?
 
     /// The window's size when there's room for it; on smaller screens it starts smaller and its form scrolls.
-    static let idealContentSize = NSSize(width: 560, height: 760)
+    static let idealContentSize = NSSize(width: 560, height: 830)
 
     func show(registry: ShortcutRegistry) {
         let window: NSWindow
@@ -337,6 +337,7 @@ private struct GeneralSettingsView: View {
                 Toggle("Restore size when dragging a snapped window away", isOn: model.binding(\.unsnapOnDrag))
                 Toggle("⌃⌘ + drag to move, ⌃⌘ + right-drag to resize", isOn: model.binding(\.modifierDrag))
                 Toggle("Window snapping shortcuts", isOn: model.binding(\.snapShortcuts))
+                Toggle("Repeat Left/Right Half to cycle ½ → ⅔ → ⅓", isOn: model.binding(\.cycleSnapSizes))
             }
             Section("Mouse") {
                 Toggle("Invert scroll wheel (trackpad unaffected)", isOn: model.binding(\.invertMouseScroll))
@@ -346,7 +347,7 @@ private struct GeneralSettingsView: View {
             Section("Clipboard & Screen") {
                 Toggle("Record clipboard history", isOn: model.binding(\.clipboardHistory))
                 Toggle("Plain-text paste shortcut", isOn: model.binding(\.plainTextPaste))
-                Toggle("Screen OCR & pin shortcuts", isOn: model.binding(\.screenTools))
+                Toggle("Screen tool shortcuts (OCR, pin, color picker)", isOn: model.binding(\.screenTools))
             }
         }
         .formStyle(.grouped)

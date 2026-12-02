@@ -152,8 +152,20 @@ enum HotkeyAction: String, CaseIterable {
     case plainTextPaste
     case extractText
     case pinArea
+    case pickColor
     case leftHalf
     case rightHalf
+    case topHalf
+    case bottomHalf
+    case leftThird
+    case centerThird
+    case rightThird
+    case leftTwoThirds
+    case rightTwoThirds
+    case topLeftQuarter
+    case topRightQuarter
+    case bottomLeftQuarter
+    case bottomRightQuarter
     case maximize
     case restore
     case center
@@ -175,25 +187,46 @@ enum HotkeyAction: String, CaseIterable {
         }
     }
 
-    var group: Group {
+    /// Shortcuts that move or resize the focused window.
+    var isWindowAction: Bool {
         switch self {
-        case .clipboardHistory, .plainTextPaste, .extractText, .pinArea:
-            return .clipboardAndScreen
-        case .leftHalf, .rightHalf, .maximize, .restore, .center, .previousDisplay, .nextDisplay:
-            return .windows
-        case .togglePause:
-            return .general
+        case .leftHalf, .rightHalf, .topHalf, .bottomHalf,
+             .leftThird, .centerThird, .rightThird, .leftTwoThirds, .rightTwoThirds,
+             .topLeftQuarter, .topRightQuarter, .bottomLeftQuarter, .bottomRightQuarter,
+             .maximize, .restore, .center, .previousDisplay, .nextDisplay:
+            return true
+        case .clipboardHistory, .plainTextPaste, .extractText, .pinArea, .pickColor, .togglePause:
+            return false
         }
+    }
+
+    var group: Group {
+        if isWindowAction {
+            return .windows
+        }
+        return self == .togglePause ? .general : .clipboardAndScreen
     }
 
     var title: String {
         switch self {
         case .clipboardHistory: return "Clipboard History"
         case .plainTextPaste: return "Paste as Plain Text"
-        case .extractText: return "Extract Text (OCR)"
+        case .extractText: return "Extract Text or QR Code"
         case .pinArea: return "Pin Screen Area"
+        case .pickColor: return "Pick Color"
         case .leftHalf: return "Left Half"
         case .rightHalf: return "Right Half"
+        case .topHalf: return "Top Half"
+        case .bottomHalf: return "Bottom Half"
+        case .leftThird: return "Left Third"
+        case .centerThird: return "Center Third"
+        case .rightThird: return "Right Third"
+        case .leftTwoThirds: return "Left Two Thirds"
+        case .rightTwoThirds: return "Right Two Thirds"
+        case .topLeftQuarter: return "Top Left Quarter"
+        case .topRightQuarter: return "Top Right Quarter"
+        case .bottomLeftQuarter: return "Bottom Left Quarter"
+        case .bottomRightQuarter: return "Bottom Right Quarter"
         case .maximize: return "Maximize"
         case .restore: return "Restore Previous Size"
         case .center: return "Center"
@@ -205,6 +238,7 @@ enum HotkeyAction: String, CaseIterable {
 
     var defaultCombo: KeyCombo? {
         let controlOption = UInt32(controlKey | optionKey)
+        let controlOptionShift = UInt32(controlKey | optionKey | shiftKey)
         let commandShift = UInt32(cmdKey | shiftKey)
         let controlOptionCommand = UInt32(controlKey | optionKey | cmdKey)
         switch self {
@@ -212,8 +246,18 @@ enum HotkeyAction: String, CaseIterable {
         case .plainTextPaste: return KeyCombo(keyCode: UInt32(kVK_ANSI_V), carbonModifiers: commandShift)
         case .extractText: return KeyCombo(keyCode: UInt32(kVK_ANSI_2), carbonModifiers: commandShift)
         case .pinArea: return KeyCombo(keyCode: UInt32(kVK_ANSI_6), carbonModifiers: commandShift)
+        case .pickColor: return KeyCombo(keyCode: UInt32(kVK_ANSI_P), carbonModifiers: controlOption)
         case .leftHalf: return KeyCombo(keyCode: UInt32(kVK_LeftArrow), carbonModifiers: controlOption)
         case .rightHalf: return KeyCombo(keyCode: UInt32(kVK_RightArrow), carbonModifiers: controlOption)
+        case .topHalf: return KeyCombo(keyCode: UInt32(kVK_UpArrow), carbonModifiers: controlOptionShift)
+        case .bottomHalf: return KeyCombo(keyCode: UInt32(kVK_DownArrow), carbonModifiers: controlOptionShift)
+        // Quarters and the center third as in Rectangle; the other thirds are reached by repeating a half
+        case .topLeftQuarter: return KeyCombo(keyCode: UInt32(kVK_ANSI_U), carbonModifiers: controlOption)
+        case .topRightQuarter: return KeyCombo(keyCode: UInt32(kVK_ANSI_I), carbonModifiers: controlOption)
+        case .bottomLeftQuarter: return KeyCombo(keyCode: UInt32(kVK_ANSI_J), carbonModifiers: controlOption)
+        case .bottomRightQuarter: return KeyCombo(keyCode: UInt32(kVK_ANSI_K), carbonModifiers: controlOption)
+        case .centerThird: return KeyCombo(keyCode: UInt32(kVK_ANSI_F), carbonModifiers: controlOption)
+        case .leftThird, .rightThird, .leftTwoThirds, .rightTwoThirds: return nil
         case .maximize: return KeyCombo(keyCode: UInt32(kVK_UpArrow), carbonModifiers: controlOption)
         case .restore: return KeyCombo(keyCode: UInt32(kVK_DownArrow), carbonModifiers: controlOption)
         case .center: return KeyCombo(keyCode: UInt32(kVK_ANSI_C), carbonModifiers: controlOption)
@@ -225,24 +269,26 @@ enum HotkeyAction: String, CaseIterable {
 
     /// The feature switch that has to be on for this shortcut to be live (shown in Settings when it's off).
     var featureName: String? {
+        if isWindowAction {
+            return "Window snapping shortcuts"
+        }
         switch self {
         case .clipboardHistory: return "Record clipboard history"
         case .plainTextPaste: return "Plain-text paste shortcut"
-        case .extractText, .pinArea: return "Screen OCR & pin shortcuts"
-        case .leftHalf, .rightHalf, .maximize, .restore, .center, .previousDisplay, .nextDisplay:
-            return "Window snapping shortcuts"
-        case .togglePause: return nil
+        case .extractText, .pinArea, .pickColor: return "Screen tool shortcuts (OCR, pin, color picker)"
+        default: return nil
         }
     }
 
     var isFeatureEnabled: Bool {
+        if isWindowAction {
+            return Settings.shared.snapShortcuts
+        }
         switch self {
         case .clipboardHistory: return Settings.shared.clipboardHistory
         case .plainTextPaste: return Settings.shared.plainTextPaste
-        case .extractText, .pinArea: return Settings.shared.screenTools
-        case .leftHalf, .rightHalf, .maximize, .restore, .center, .previousDisplay, .nextDisplay:
-            return Settings.shared.snapShortcuts
-        case .togglePause: return true
+        case .extractText, .pinArea, .pickColor: return Settings.shared.screenTools
+        default: return true
         }
     }
 
@@ -254,12 +300,7 @@ enum HotkeyAction: String, CaseIterable {
     /// Acts on other apps (posts a keystroke or moves windows), which macOS only allows with Accessibility
     /// permission. Until it's granted these shortcuts aren't registered, so their keys reach apps unchanged.
     var needsAccessibility: Bool {
-        switch self {
-        case .plainTextPaste, .leftHalf, .rightHalf, .maximize, .restore, .center, .previousDisplay, .nextDisplay:
-            return true
-        case .clipboardHistory, .extractText, .pinArea, .togglePause:
-            return false
-        }
+        isWindowAction || self == .plainTextPaste
     }
 
     /// Stable numeric ID for `RegisterEventHotKey`.

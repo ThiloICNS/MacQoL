@@ -1,5 +1,4 @@
 import Cocoa
-import Vision
 
 final class ScreenToolsManager {
     static let shared = ScreenToolsManager()
@@ -156,43 +155,22 @@ final class ScreenToolsManager {
         }
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.automaticallyDetectsLanguage = true
-
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+            let result: VisionReader.Result
             do {
-                try handler.perform([request])
+                result = try VisionReader.read(cgImage)
             } catch {
                 HUDToast.show("OCR error: \(error.localizedDescription)")
                 return
             }
-
-            let observations = request.results ?? []
-            // Sort top-to-bottom (Vision normalized Y has 0 at bottom, 1 at top), then left-to-right
-            let sorted = observations.sorted { a, b in
-                let yDiff = abs(a.boundingBox.midY - b.boundingBox.midY)
-                if yDiff > 0.018 {
-                    return a.boundingBox.midY > b.boundingBox.midY
-                }
-                return a.boundingBox.minX < b.boundingBox.minX
-            }
-
-            let lines = sorted.compactMap { $0.topCandidates(1).first?.string }
-            let fullText = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-
-            guard !fullText.isEmpty else {
-                HUDToast.show("No text found in selection")
+            guard let content = VisionReader.clipboardContent(for: result) else {
+                HUDToast.show("No text or code found in selection")
                 return
             }
-
             DispatchQueue.main.async {
                 let pb = NSPasteboard.general
                 pb.clearContents()
-                pb.setString(fullText, forType: .string)
-                let count = lines.count
-                HUDToast.show("✓ Copied \(count) \(count == 1 ? "line" : "lines") (OCR)")
+                pb.setString(content.text, forType: .string)
+                HUDToast.show(content.message)
             }
         }
     }

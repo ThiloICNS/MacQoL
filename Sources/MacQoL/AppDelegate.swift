@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var openClipHistoryItem: NSMenuItem!
     private var captureOCRItem: NSMenuItem!
     private var pinAreaItem: NSMenuItem!
+    private var pickColorItem: NSMenuItem!
     private var closeAllPinsItem: NSMenuItem!
 
     // Keep Awake submenu
@@ -82,6 +83,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Shortcuts
 
     private func perform(_ action: HotkeyAction) {
+        if action.isWindowAction {
+            // Tells a shortcut that never arrived apart from one that found no window to act on
+            let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "no app"
+            Log.windows.notice("Window shortcut \(action.rawValue, privacy: .public) pressed, \(front, privacy: .public) in front")
+        }
         switch action {
         case .clipboardHistory:
             ClipboardHistoryPanel.shared.toggle()
@@ -91,10 +97,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ScreenToolsManager.shared.captureAndOCR()
         case .pinArea:
             ScreenToolsManager.shared.captureAndPin()
+        case .pickColor:
+            ColorPicker.pick()
         case .leftHalf:
-            AccessibilityHelper.snapFocusedWindow(to: .leftHalf)
+            AccessibilityHelper.snapFocusedWindow(to: .leftHalf, cycle: Settings.shared.cycleSnapSizes)
         case .rightHalf:
-            AccessibilityHelper.snapFocusedWindow(to: .rightHalf)
+            AccessibilityHelper.snapFocusedWindow(to: .rightHalf, cycle: Settings.shared.cycleSnapSizes)
+        case .topHalf:
+            AccessibilityHelper.snapFocusedWindow(to: .topHalf)
+        case .bottomHalf:
+            AccessibilityHelper.snapFocusedWindow(to: .bottomHalf)
+        case .leftThird:
+            AccessibilityHelper.snapFocusedWindow(to: .leftThird)
+        case .centerThird:
+            AccessibilityHelper.snapFocusedWindow(to: .centerThird)
+        case .rightThird:
+            AccessibilityHelper.snapFocusedWindow(to: .rightThird)
+        case .leftTwoThirds:
+            AccessibilityHelper.snapFocusedWindow(to: .leftTwoThirds)
+        case .rightTwoThirds:
+            AccessibilityHelper.snapFocusedWindow(to: .rightTwoThirds)
+        case .topLeftQuarter:
+            AccessibilityHelper.snapFocusedWindow(to: .topLeftQuarter)
+        case .topRightQuarter:
+            AccessibilityHelper.snapFocusedWindow(to: .topRightQuarter)
+        case .bottomLeftQuarter:
+            AccessibilityHelper.snapFocusedWindow(to: .bottomLeftQuarter)
+        case .bottomRightQuarter:
+            AccessibilityHelper.snapFocusedWindow(to: .bottomRightQuarter)
         case .maximize:
             AccessibilityHelper.snapFocusedWindow(to: .maximize)
         case .restore:
@@ -135,13 +165,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // Quick Actions (Clipboard History, OCR, Pin); refreshMenuState adds the current shortcuts to the titles
         openClipHistoryItem = makeItem("Clipboard History…", action: #selector(openClipboardHistory))
-        captureOCRItem = makeItem("Extract Text via OCR…", action: #selector(triggerOCR))
+        captureOCRItem = makeItem("Extract Text or QR Code…", action: #selector(triggerOCR))
         pinAreaItem = makeItem("Pin Screen Area…", action: #selector(triggerPinArea))
+        pickColorItem = makeItem("Pick Color…", action: #selector(triggerPickColor))
         closeAllPinsItem = makeItem("Close All Pins", action: #selector(closeAllPins))
 
         menu.addItem(openClipHistoryItem)
         menu.addItem(captureOCRItem)
         menu.addItem(pinAreaItem)
+        menu.addItem(pickColorItem)
         menu.addItem(closeAllPinsItem)
 
         menu.addItem(.separator())
@@ -185,7 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sideButtonsItem = makeItem("Mouse Side Buttons (Back / Forward)", action: #selector(toggleSideButtons))
         plainTextPasteItem = makeItem("Plain-Text Paste Shortcut", action: #selector(togglePlainTextPaste))
         clipboardHistoryToggleItem = makeItem("Record Clipboard History", action: #selector(toggleClipboardHistory))
-        screenToolsToggleItem = makeItem("Screen OCR & Pin Shortcuts", action: #selector(toggleScreenTools))
+        screenToolsToggleItem = makeItem("Screen Tool Shortcuts (OCR, Pin, Color Picker)", action: #selector(toggleScreenTools))
         let clearHistoryItem = makeItem("Clear Clipboard History", action: #selector(clearClipboardHistory))
 
         menu.addItem(invertScrollItem)
@@ -282,8 +314,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         openClipHistoryItem.title = title("Clipboard History…", showing: .clipboardHistory)
-        captureOCRItem.title = title("Extract Text via OCR…", showing: .extractText)
+        captureOCRItem.title = title("Extract Text or QR Code…", showing: .extractText)
         pinAreaItem.title = title("Pin Screen Area…", showing: .pinArea)
+        pickColorItem.title = title("Pick Color…", showing: .pickColor)
 
         let pinCount = ScreenToolsManager.shared.activePinCount
         closeAllPinsItem.isHidden = (pinCount == 0)
@@ -388,6 +421,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func triggerPinArea() {
         ScreenToolsManager.shared.captureAndPin()
+    }
+
+    @objc private func triggerPickColor() {
+        ColorPicker.pick()
     }
 
     @objc private func closeAllPins() {

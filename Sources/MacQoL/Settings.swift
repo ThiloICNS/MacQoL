@@ -18,6 +18,7 @@ final class Settings {
         static let unsnapOnDrag = "unsnapOnDrag"
         static let modifierDrag = "modifierDrag"
         static let snapShortcuts = "snapShortcuts"
+        static let cycleSnapSizes = "cycleSnapSizes"
         static let plainTextPaste = "plainTextPaste"
         static let clipboardHistory = "clipboardHistory"
         static let screenTools = "screenTools"
@@ -36,6 +37,7 @@ final class Settings {
             Keys.unsnapOnDrag: true,
             Keys.modifierDrag: true,
             Keys.snapShortcuts: true,
+            Keys.cycleSnapSizes: true,
             Keys.plainTextPaste: true,
             Keys.clipboardHistory: true,
             Keys.screenTools: true,
@@ -90,6 +92,12 @@ final class Settings {
     var snapShortcuts: Bool {
         get { defaults.bool(forKey: Keys.snapShortcuts) }
         set { setBool(newValue, forKey: Keys.snapShortcuts) }
+    }
+
+    /// Repeating Left/Right Half steps through ½ → ⅔ → ⅓ of the screen.
+    var cycleSnapSizes: Bool {
+        get { defaults.bool(forKey: Keys.cycleSnapSizes) }
+        set { setBool(newValue, forKey: Keys.cycleSnapSizes) }
     }
 
     var plainTextPaste: Bool {
@@ -149,10 +157,19 @@ final class Settings {
     /// The shortcut for `action`, or nil if it has none. Stored as: no key = the default,
     /// an empty dictionary = cleared, otherwise a `KeyCombo` dictionary.
     func shortcut(for action: HotkeyAction) -> KeyCombo? {
-        guard let stored = defaults.dictionary(forKey: Keys.shortcutPrefix + action.rawValue) else {
-            return action.defaultCombo
+        if let stored = defaults.dictionary(forKey: Keys.shortcutPrefix + action.rawValue) {
+            return KeyCombo(dictionary: stored)
         }
-        return KeyCombo(dictionary: stored)
+        guard let combo = action.defaultCombo else { return nil }
+        // A default added in a later version gives way to a combination the user already chose for another
+        // action (otherwise one of the two would fail to register)
+        let chosenElsewhere = HotkeyAction.allCases.contains { $0 != action && customShortcut(for: $0) == combo }
+        return chosenElsewhere ? nil : combo
+    }
+
+    /// The combination the user set for `action`, if any (not its default).
+    private func customShortcut(for action: HotkeyAction) -> KeyCombo? {
+        defaults.dictionary(forKey: Keys.shortcutPrefix + action.rawValue).flatMap { KeyCombo(dictionary: $0) }
     }
 
     func setShortcut(_ combo: KeyCombo?, for action: HotkeyAction) {
