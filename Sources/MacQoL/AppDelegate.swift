@@ -432,8 +432,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func clearClipboardHistory() {
-        ClipboardManager.shared.clearAll()
-        HUDToast.show("Clipboard history cleared")
+        let keptPinned = ClipboardManager.shared.clearAll()
+        switch keptPinned {
+        case 0: HUDToast.show("Clipboard history cleared")
+        case 1: HUDToast.show("Clipboard history cleared (1 pinned item kept)")
+        default: HUDToast.show("Clipboard history cleared (\(keptPinned) pinned items kept)")
+        }
     }
 
     @objc private func keepAwakeOff() {

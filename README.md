@@ -7,8 +7,12 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 ## Features
 
 ### Clipboard & Screen Tools
-- **Clipboard History (`⌃⌥V`):** Instant searchable history of the last 80 copied text & image items (automatically ignores passwords/concealed clipboard items). The newest 60 text items are kept across restarts, in a file only your user account can read; images are kept until you quit. Text copies larger than 1 MB are skipped.
-  - `↵` Paste · `⇧↵` Paste as Plain Text · `⌘⌫` Delete item · `⎋` Close
+- **Clipboard History (`⌃⌥V`):** Instant searchable history of the last 80 copied texts, images and files, plus any you pin (automatically ignores passwords/concealed clipboard items).
+  - Text keeps its formatting (RTF and HTML), so it pastes formatted; `⇧↵` pastes it as plain text.
+  - Copied files paste as files again (in Finder, say); `⇧↵` pastes their paths.
+  - Pinned items (`⌘P`) stay at the top in the order you pinned them, never drop out of the history, and are kept by **Clear Clipboard History**. Delete one with `⌘⌫`.
+  - The newest 60 texts and file copies, and all pinned ones, are kept across restarts, in a file only your user account can read; images (pinned ones too) are kept until you quit. Text copies larger than 1 MB are skipped; for text over 100 KB, or formatting over 512 KB, only the plain text is kept.
+  - `↵` Paste · `⇧↵` Paste as Plain Text · `⌘1`–`⌘9` Paste one of the first nine items · `⌘P` Pin / Unpin · `⌘⌫` Delete item · `⎋` Close
 - **Extract Text or QR Code (`⇧⌘2`):** Select any area on screen (videos, slides, PDFs, images) to read it locally via Apple Vision and copy the result straight to the clipboard. QR codes (and Aztec, Data Matrix and PDF417 codes) are read too: a selection that is mostly a code copies its content, such as the link, and one with more text around it copies the text followed by the code's content.
 - **Pinned Screenshots (`⇧⌘6`):** Select any area on screen to float it always-on-top right where you captured it.
   - Drag to move · Scroll to zoom (`30%–350%`) · `⌥`+Scroll to adjust opacity · Double-click (or `×`) to close · Right-click to copy the image or extract its text or QR code.

@@ -1,19 +1,66 @@
 import Cocoa
 
-struct ClipboardEntry: Identifiable, Codable {
+struct ClipboardEntry: Identifiable, Codable, Equatable {
     enum Kind: String, Codable {
         case text
         case image
+        case files
     }
 
+    // Every field added after the first release is optional, so history files written by older
+    // versions still decode.
     let id: UUID
     let kind: Kind
     let text: String?
     let imagePNGData: Data?
     let imageWidth: Int?
     let imageHeight: Int?
-    let sourceApp: String?
+    var sourceApp: String?
     var timestamp: Date
+    /// The text's formatted forms as copied (text entries; either may be missing).
+    var rtfData: Data?
+    var htmlData: Data?
+    /// The copied files' paths (file entries).
+    let filePaths: [String]?
+    /// When the entry was pinned, or nil. Pinned entries are listed first, in the order they were pinned,
+    /// and are never pushed out of the history.
+    var pinnedAt: Date?
+
+    init(
+        id: UUID = UUID(),
+        kind: Kind,
+        text: String? = nil,
+        imagePNGData: Data? = nil,
+        imageWidth: Int? = nil,
+        imageHeight: Int? = nil,
+        sourceApp: String?,
+        timestamp: Date,
+        rtfData: Data? = nil,
+        htmlData: Data? = nil,
+        filePaths: [String]? = nil,
+        pinnedAt: Date? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+        self.imagePNGData = imagePNGData
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
+        self.sourceApp = sourceApp
+        self.timestamp = timestamp
+        self.rtfData = rtfData
+        self.htmlData = htmlData
+        self.filePaths = filePaths
+        self.pinnedAt = pinnedAt
+    }
+
+    var isPinned: Bool {
+        pinnedAt != nil
+    }
+
+    var hasFormatting: Bool {
+        rtfData != nil || htmlData != nil
+    }
 
     var displayTitle: String {
         switch kind {
@@ -26,6 +73,22 @@ struct ClipboardEntry: Identifiable, Codable {
                 return "Image (\(w)×\(h))"
             }
             return "Image"
+        case .files:
+            let names = (filePaths ?? []).map { ($0 as NSString).lastPathComponent }
+            guard let first = names.first else { return "Files" }
+            return names.count == 1 ? first : "\(first) + \(names.count - 1) more"
+        }
+    }
+
+    /// What pasting as plain text gives: the text, the files' paths (one per line), or an image's description.
+    var plainText: String {
+        switch kind {
+        case .text:
+            return text ?? ""
+        case .files:
+            return (filePaths ?? []).joined(separator: "\n")
+        case .image:
+            return displayTitle
         }
     }
 
@@ -35,10 +98,16 @@ struct ClipboardEntry: Identifiable, Codable {
         if let text, text.lowercased().contains(q) {
             return true
         }
+        if let filePaths, filePaths.contains(where: { $0.lowercased().contains(q) }) {
+            return true
+        }
         if let sourceApp, sourceApp.lowercased().contains(q) {
             return true
         }
         if kind == .image && "image screenshot bild".contains(q) {
+            return true
+        }
+        if kind == .files && "files datei".contains(q) {
             return true
         }
         return false
@@ -69,12 +138,22 @@ final class ClipboardManager {
     ]
 
     private(set) var entries: [ClipboardEntry] = []
+    /// Unpinned entries kept in memory, and the text and file entries among them kept across restarts.
+    /// Pinned entries count toward neither.
     private let maxEntries = 80
-    private let maxPersistedTextEntries = 60
+    private let maxPersistedEntries = 60
     /// Larger text copies (log dumps etc.) are left out: they'd bloat the history file and slow down search.
     private let maxTextBytes = 1_000_000
+    /// A larger RTF or HTML form is dropped (the plain text is still kept).
+    private let maxFormattedBytes = 512 * 1024
+    /// Longer text is kept without its formatting, which isn't even read: it would hardly fit the limit
+    /// above, and the source app would have to render it first, while MacQoL's main thread waits.
+    private let maxTextBytesWithFormatting = 100_000
     private let maxImageBytes = 12 * 1024 * 1024
-    private var lastChangeCount: Int = NSPasteboard.general.changeCount
+
+    private let pasteboard: NSPasteboard
+    private let storageDirectory: URL?
+    private var lastChangeCount: Int
     private var pollTimer: Timer?
 
     private let workQueue = DispatchQueue(label: "com.local.MacQoL.clipboard", qos: .utility)
@@ -82,13 +161,23 @@ final class ClipboardManager {
     private var generation = 0
     private var persistWorkItem: DispatchWorkItem?
 
-    private init() {
+    /// `storageDirectory` holds the history file (by default ~/Library/Application Support/MacQoL).
+    /// Tests pass their own, together with a private pasteboard.
+    init(pasteboard: NSPasteboard = .general, storageDirectory: URL? = ClipboardManager.defaultStorageDirectory) {
+        self.pasteboard = pasteboard
+        self.storageDirectory = storageDirectory
+        lastChangeCount = pasteboard.changeCount
         loadPersistedEntries()
+    }
+
+    static var defaultStorageDirectory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("MacQoL", isDirectory: true)
     }
 
     func startMonitoring() {
         guard pollTimer == nil else { return }
-        lastChangeCount = NSPasteboard.general.changeCount
+        lastChangeCount = pasteboard.changeCount
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { [weak self] _ in
             self?.checkPasteboard()
         }
@@ -100,18 +189,36 @@ final class ClipboardManager {
     }
 
     func ignoreCurrentChangeCount() {
-        lastChangeCount = NSPasteboard.general.changeCount
+        lastChangeCount = pasteboard.changeCount
     }
 
-    func clearAll() {
+    /// Removes every entry that isn't pinned. Returns how many pinned entries were kept.
+    @discardableResult
+    func clearAll() -> Int {
         generation += 1
-        entries.removeAll()
+        entries.removeAll { !$0.isPinned }
         persistNow()
+        return entries.count
     }
 
     func remove(id: UUID) {
         entries.removeAll { $0.id == id }
         persistNow()
+    }
+
+    /// Pins the entry (at the end of the pinned ones) or unpins it (it then joins the others at the top).
+    func togglePin(id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        var entry = entries.remove(at: index)
+        if entry.isPinned {
+            entry.pinnedAt = nil
+            entry.timestamp = Date()
+            entries.insert(entry, at: 0)
+        } else {
+            entry.pinnedAt = Date()
+            entries.insert(entry, at: index)
+        }
+        trimAndSchedulePersist()
     }
 
     /// Blocks until all queued history writes have reached disk. For app termination.
@@ -122,36 +229,117 @@ final class ClipboardManager {
         workQueue.sync {}
     }
 
-    func copyEntryToPasteboard(_ entry: ClipboardEntry, plainTextOnly: Bool) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
+    /// Puts `entry` on the pasteboard: text with its formatting, the files, or the image. `plainTextOnly`
+    /// puts only its plain text there. Returns false if there's nothing to paste.
+    @discardableResult
+    func copyEntryToPasteboard(_ entry: ClipboardEntry, plainTextOnly: Bool) -> Bool {
+        let pb = pasteboard
 
         switch entry.kind {
-        case .text:
-            pb.setString(entry.text ?? "", forType: .string)
-        case .image:
-            if plainTextOnly {
-                pb.setString(entry.displayTitle, forType: .string)
-            } else if let data = entry.imagePNGData {
-                pb.setData(data, forType: .png)
+        case .files where !plainTextOnly:
+            // Not checked on disk first, as a precaution: in Desktop, Documents and Downloads even a look may
+            // need that folder's permission, and the app that gets the paste reports missing files itself
+            let paths = entry.filePaths ?? []
+            guard !paths.isEmpty else { return false }
+            pb.clearContents()
+            let written = pb.writeObjects(paths.map { NSURL(fileURLWithPath: $0, isDirectory: $0.hasSuffix("/")) })
+            let items = pb.pasteboardItems ?? []
+            let types = Set(items.flatMap(\.types)).map(\.rawValue).sorted().joined(separator: ", ")
+            Log.clipboard.notice("History paste of \(paths.count) file(s): pasteboard write \(written ? "ok" : "failed", privacy: .public), \(items.count) item(s), types: \(types, privacy: .public)")
+            guard written else { return false }
+        case .image where !plainTextOnly:
+            guard let data = entry.imagePNGData else { return false }
+            pb.clearContents()
+            pb.setData(data, forType: .png)
+        default:
+            // Text, with its formatting unless plain text is asked for; or the plain text of files or an image
+            let item = NSPasteboardItem()
+            item.setString(entry.plainText, forType: .string)
+            if entry.kind == .text && !plainTextOnly {
+                if let rtf = entry.rtfData {
+                    item.setData(rtf, forType: .rtf)
+                }
+                if let html = entry.htmlData {
+                    item.setData(html, forType: .html)
+                }
             }
+            pb.clearContents()
+            pb.writeObjects([item])
         }
 
         lastChangeCount = pb.changeCount
 
-        // Promote used entry to the top
+        // Promote used entry to the top (pinned entries keep their place in the list: it goes by pin order)
         if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
             var promoted = entries.remove(at: idx)
             promoted.timestamp = Date()
             entries.insert(promoted, at: 0)
             schedulePersist()
         }
+        return true
+    }
+
+    /// The order the history lists entries in: pinned ones first, in the order they were pinned, then the
+    /// others, newest first.
+    static func displayOrder(_ entries: [ClipboardEntry]) -> [ClipboardEntry] {
+        let pinned = entries.filter(\.isPinned).sorted { ($0.pinnedAt ?? .distantPast) < ($1.pinnedAt ?? .distantPast) }
+        return pinned + entries.filter { !$0.isPinned }
+    }
+
+    /// `entries` with every pinned entry and the first `limit` others.
+    static func trimmed(_ entries: [ClipboardEntry], keepingUnpinned limit: Int) -> [ClipboardEntry] {
+        var unpinnedKept = 0
+        return entries.filter { entry in
+            if entry.isPinned {
+                return true
+            }
+            unpinnedKept += 1
+            return unpinnedKept <= limit
+        }
+    }
+
+    /// What goes into the history file: every pinned text and file entry, and the newest `limit` others.
+    /// Images stay in memory only, so the file stays small and is quick to read and write.
+    static func persisted(_ entries: [ClipboardEntry], keepingUnpinned limit: Int) -> [ClipboardEntry] {
+        trimmed(entries.filter { $0.kind != .image }, keepingUnpinned: limit)
+    }
+
+    /// Decodes a history file, skipping entries this version can't read rather than losing all of them.
+    static func decodeHistory(_ data: Data) -> [ClipboardEntry]? {
+        struct Lossy: Decodable {
+            let entry: ClipboardEntry?
+            init(from decoder: Decoder) throws {
+                entry = try? ClipboardEntry(from: decoder)
+            }
+        }
+        guard let items = try? JSONDecoder().decode([Lossy].self, from: data) else {
+            return nil
+        }
+        return items.compactMap(\.entry)
+    }
+
+    /// The paths of the files on `pb`. Finder puts file reference URLs (file:///.file/id=…) there, which
+    /// don't last, so they're resolved to paths. Folders keep a trailing slash, so pasting them back
+    /// needn't ask the disk what they are.
+    static func filePaths(on pb: NSPasteboard) -> [String] {
+        let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [NSURL] ?? []
+        var seen = Set<String>()
+        return urls.compactMap { url in
+            guard let resolved = url.filePathURL else { return nil }
+            var path = resolved.path
+            guard !path.isEmpty else { return nil }
+            if resolved.hasDirectoryPath && !path.hasSuffix("/") {
+                path += "/"
+            }
+            return seen.insert(path).inserted ? path : nil
+        }
     }
 
     // MARK: - Polling
 
-    private func checkPasteboard() {
-        let pb = NSPasteboard.general
+    /// Records what's on the pasteboard if it changed since the last check. Called by the poll timer.
+    func checkPasteboard() {
+        let pb = pasteboard
         guard pb.changeCount != lastChangeCount else { return }
         // Advance even while history is off, so turning it back on doesn't record
         // whatever was copied in the meantime.
@@ -171,14 +359,28 @@ final class ClipboardManager {
         let appName = NSWorkspace.shared.frontmostApplication?.localizedName
         let copiedAt = Date()
 
-        // 1. Check text first
+        // 1. Files. Finder also puts their names on the pasteboard as text, so they're checked first.
+        if presentTypes.contains(.fileURL) {
+            let paths = Self.filePaths(on: pb)
+            if !paths.isEmpty {
+                recordFiles(paths, sourceApp: appName, at: copiedAt)
+                return
+            }
+        }
+
+        // 2. Text, with its formatted forms. Only these two are read: reading a type makes an app that only
+        //    promised it render it now.
         if let str = pb.string(forType: .string), !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard str.utf8.count <= maxTextBytes else { return }
-            recordText(str, sourceApp: appName, at: copiedAt)
+            let length = str.utf8.count
+            guard length <= maxTextBytes else { return }
+            let readFormatting = length <= maxTextBytesWithFormatting
+            let rtf = readFormatting && presentTypes.contains(.rtf) ? formattedData(on: pb, type: .rtf) : nil
+            let html = readFormatting && presentTypes.contains(.html) ? formattedData(on: pb, type: .html) : nil
+            recordText(str, rtf: rtf, html: html, sourceApp: appName, at: copiedAt)
             return
         }
 
-        // 2. Images: read the raw bytes here, decode and re-encode off the main thread
+        // 3. Images: read the raw bytes here, decode and re-encode off the main thread
         guard let type = imageTypes.first(where: { presentTypes.contains($0) }),
               let raw = pb.data(forType: type) else {
             return
@@ -192,24 +394,37 @@ final class ClipboardManager {
         }
     }
 
-    private func recordText(_ str: String, sourceApp: String?, at date: Date) {
-        // Deduplicate identical text by moving it to top
+    private func formattedData(on pb: NSPasteboard, type: NSPasteboard.PasteboardType) -> Data? {
+        guard let data = pb.data(forType: type), !data.isEmpty, data.count <= maxFormattedBytes else {
+            return nil
+        }
+        return data
+    }
+
+    private func recordText(_ str: String, rtf: Data?, html: Data?, sourceApp: String?, at date: Date) {
+        // Identical text moves to the top, and takes the formatting of this latest copy
         if let existingIdx = entries.firstIndex(where: { $0.kind == .text && $0.text == str }) {
             var existing = entries.remove(at: existingIdx)
             existing.timestamp = date
+            existing.sourceApp = sourceApp ?? existing.sourceApp
+            existing.rtfData = rtf
+            existing.htmlData = html
             entries.insert(existing, at: 0)
         } else {
-            let entry = ClipboardEntry(
-                id: UUID(),
-                kind: .text,
-                text: str,
-                imagePNGData: nil,
-                imageWidth: nil,
-                imageHeight: nil,
-                sourceApp: sourceApp,
-                timestamp: date
-            )
+            let entry = ClipboardEntry(kind: .text, text: str, sourceApp: sourceApp, timestamp: date, rtfData: rtf, htmlData: html)
             entries.insert(entry, at: 0)
+        }
+        trimAndSchedulePersist()
+    }
+
+    private func recordFiles(_ paths: [String], sourceApp: String?, at date: Date) {
+        if let existingIdx = entries.firstIndex(where: { $0.kind == .files && $0.filePaths == paths }) {
+            var existing = entries.remove(at: existingIdx)
+            existing.timestamp = date
+            existing.sourceApp = sourceApp ?? existing.sourceApp
+            entries.insert(existing, at: 0)
+        } else {
+            entries.insert(ClipboardEntry(kind: .files, sourceApp: sourceApp, timestamp: date, filePaths: paths), at: 0)
         }
         trimAndSchedulePersist()
     }
@@ -226,9 +441,7 @@ final class ClipboardManager {
             entry = existing
         } else {
             entry = ClipboardEntry(
-                id: UUID(),
                 kind: .image,
-                text: nil,
                 imagePNGData: encoded.png,
                 imageWidth: encoded.width,
                 imageHeight: encoded.height,
@@ -266,19 +479,16 @@ final class ClipboardManager {
     }
 
     private func trimAndSchedulePersist() {
-        if entries.count > maxEntries {
-            entries = Array(entries.prefix(maxEntries))
-        }
+        entries = Self.trimmed(entries, keepingUnpinned: maxEntries)
         schedulePersist()
     }
 
-    // MARK: - Persistence (text entries)
+    // MARK: - Persistence (text and file entries)
 
     private lazy var storageURL: URL? = {
-        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+        guard let dir = storageDirectory else {
             return nil
         }
-        let dir = appSupport.appendingPathComponent("MacQoL", isDirectory: true)
         let file = dir.appendingPathComponent("clipboard_history.json")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // Only this user may read the history. Set explicitly: the folder and file may come from an earlier
@@ -299,15 +509,14 @@ final class ClipboardManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
-    /// Snapshots the text entries now (main thread) and writes them on the serial work queue.
+    /// Snapshots the entries to keep now (main thread) and writes them on the serial work queue.
     private func persistNow() {
         persistWorkItem?.cancel()
         persistWorkItem = nil
         guard let url = storageURL else { return }
-        // Persist text items only, so startup stays instant and the file small
-        let textOnly = Array(entries.filter { $0.kind == .text }.prefix(maxPersistedTextEntries))
+        let toSave = Self.persisted(entries, keepingUnpinned: maxPersistedEntries)
         workQueue.async {
-            if let data = try? JSONEncoder().encode(textOnly) {
+            if let data = try? JSONEncoder().encode(toSave) {
                 try? data.write(to: url, options: .atomic)
                 // An atomic write replaces the file, so restrict it again after every write
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
@@ -316,9 +525,14 @@ final class ClipboardManager {
     }
 
     private func loadPersistedEntries() {
-        guard let url = storageURL,
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([ClipboardEntry].self, from: data) else {
+        guard let url = storageURL, let data = try? Data(contentsOf: url) else {
+            return
+        }
+        guard let decoded = Self.decodeHistory(data) else {
+            // Set a file this version can't read aside, rather than overwrite it with the next copy
+            let unreadable = url.deletingLastPathComponent().appendingPathComponent("clipboard_history.unreadable.json")
+            try? FileManager.default.removeItem(at: unreadable)
+            try? FileManager.default.moveItem(at: url, to: unreadable)
             return
         }
         entries = decoded

@@ -7,4 +7,6 @@ import os
 ///     log show --last 10m --predicate 'subsystem == "com.local.MacQoL"'
 enum Log {
     static let windows = Logger(subsystem: "com.local.MacQoL", category: "windows")
+    /// Never names, paths or other clipboard contents: only counts, types and results.
+    static let clipboard = Logger(subsystem: "com.local.MacQoL", category: "clipboard")
 }
