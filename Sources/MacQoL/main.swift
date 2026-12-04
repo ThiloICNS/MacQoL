@@ -7,7 +7,9 @@ private func buildStandardMainMenu() -> NSMenu {
 
     let appItem = NSMenuItem()
     let appMenu = NSMenu()
-    appMenu.addItem(withTitle: "Quit MacQoL", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    // Keep keyEquivalent empty here so ⌘Q in a floating non-activating panel never silently kills the menu-bar daemon;
+    // the status-bar menu itself still provides Quit MacQoL (⌘Q) while open.
+    appMenu.addItem(withTitle: "Quit MacQoL", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
     appItem.submenu = appMenu
     mainMenu.addItem(appItem)
 

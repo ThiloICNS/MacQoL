@@ -1,11 +1,70 @@
 import Cocoa
 
+private final class PinnedPanel: NSPanel {
+    var onCopyShortcut: (() -> Void)?
+    var onCloseShortcut: (() -> Void)?
+    var onYieldFocus: (() -> Void)?
+    var onKeyStateChanged: ((Bool) -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+
+    override func becomeKey() {
+        super.becomeKey()
+        onKeyStateChanged?(true)
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        onKeyStateChanged?(false)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if mods == .command {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "c":
+                onCopyShortcut?()
+                return true
+            case "w":
+                onCloseShortcut?()
+                return true
+            default:
+                onYieldFocus?()
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onYieldFocus?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        onYieldFocus?()
+    }
+}
+
 private final class PinContentView: NSView {
     var onScroll: ((NSEvent) -> Void)?
     var onDoubleClick: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
+    var onCopy: (() -> Void)?
+    var onAppearanceChanged: (() -> Void)?
 
     private var trackingArea: NSTrackingArea?
+
+    override var acceptsFirstResponder: Bool { true }
+
+    @objc func copy(_ sender: Any?) {
+        onCopy?()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChanged?()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -35,6 +94,7 @@ private final class PinContentView: NSView {
             onDoubleClick?()
             return
         }
+        window?.makeKey()
         window?.performDrag(with: event)
     }
 
@@ -45,7 +105,8 @@ private final class PinContentView: NSView {
 
 final class PinnedScreenshotWindow: NSObject {
     let id = UUID()
-    private let panel: NSPanel
+    private let panel: PinnedPanel
+    private var rootView: PinContentView!
     private let image: NSImage
     private let originalPointSize: CGSize
     private var currentScale: CGFloat = 1.0
@@ -68,7 +129,7 @@ final class PinnedScreenshotWindow: NSObject {
         }
 
         let rect = NSRect(origin: startOrigin, size: pointSize)
-        panel = NSPanel(
+        panel = PinnedPanel(
             contentRect: rect,
             styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
@@ -79,16 +140,29 @@ final class PinnedScreenshotWindow: NSObject {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
+        panel.hidesOnDeactivate = false
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.onCopyShortcut = { [weak self] in
+            self?.copyImage()
+        }
+        panel.onCloseShortcut = { [weak self] in
+            self?.closeSelf()
+        }
+        panel.onYieldFocus = { [weak self] in
+            self?.yieldKeyFocus()
+        }
+        panel.onKeyStateChanged = { [weak self] _ in
+            self?.updateBorderAppearance()
+        }
 
         let root = PinContentView(frame: NSRect(origin: .zero, size: pointSize))
+        self.rootView = root
         root.wantsLayer = true
         root.layer?.cornerRadius = 8
         root.layer?.masksToBounds = true
-        root.layer?.borderWidth = 1.5
-        root.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.75).cgColor
         root.autoresizingMask = [.width, .height]
+        updateBorderAppearance()
 
         let imgView = NSImageView(frame: root.bounds)
         imgView.image = image
@@ -126,13 +200,41 @@ final class PinnedScreenshotWindow: NSObject {
         root.onScroll = { [weak self] event in
             self?.handleScroll(event)
         }
+        root.onCopy = { [weak self] in
+            self?.copyImage()
+        }
+        root.onAppearanceChanged = { [weak self] in
+            self?.updateBorderAppearance()
+        }
 
         root.menu = buildContextMenu()
         panel.contentView = root
     }
 
     func show() {
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(rootView)
+        updateBorderAppearance()
+    }
+
+    /// Hands keyboard focus back to the underlying app while keeping the floating pin on screen,
+    /// so pressing ⌘V right after ⌘C pastes straight into the active app.
+    private func yieldKeyFocus() {
+        guard panel.isVisible, panel.isKeyWindow else { return }
+        panel.orderOut(nil)
         panel.orderFrontRegardless()
+        updateBorderAppearance()
+    }
+
+    private func updateBorderAppearance() {
+        guard let rootView else { return }
+        let isFocused = panel.isKeyWindow
+        rootView.effectiveAppearance.performAsCurrentDrawingAppearance {
+            rootView.layer?.borderWidth = isFocused ? 2.0 : 1.5
+            rootView.layer?.borderColor = NSColor.controlAccentColor
+                .withAlphaComponent(isFocused ? 0.95 : 0.55)
+                .cgColor
+        }
     }
 
     @objc func closeSelf() {
@@ -178,7 +280,8 @@ final class PinnedScreenshotWindow: NSObject {
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let copyImg = NSMenuItem(title: "Copy Image", action: #selector(copyImage), keyEquivalent: "")
+        let copyImg = NSMenuItem(title: "Copy Image", action: #selector(copyImage), keyEquivalent: "c")
+        copyImg.keyEquivalentModifierMask = [.command]
         copyImg.target = self
         menu.addItem(copyImg)
 
@@ -205,7 +308,8 @@ final class PinnedScreenshotWindow: NSObject {
 
         menu.addItem(.separator())
 
-        let closeItem = NSMenuItem(title: "Close Pin", action: #selector(closeSelf), keyEquivalent: "")
+        let closeItem = NSMenuItem(title: "Close Pin", action: #selector(closeSelf), keyEquivalent: "w")
+        closeItem.keyEquivalentModifierMask = [.command]
         closeItem.target = self
         menu.addItem(closeItem)
 
@@ -217,13 +321,14 @@ final class PinnedScreenshotWindow: NSObject {
     }
 
     @objc private func copyImage() {
-        guard let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let png = rep.representation(using: .png, properties: [:]) else { return }
+        let rep = (image.representations.first as? NSBitmapImageRep)
+            ?? image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }
+        guard let png = rep?.representation(using: .png, properties: [:]) else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setData(png, forType: .png)
         HUDToast.show("✓ Pin copied to clipboard")
+        yieldKeyFocus()
     }
 
     @objc private func extractOCR() {

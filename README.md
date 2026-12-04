@@ -17,7 +17,7 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 - **Drop Shelf (`⌃⌥D` or shake mouse while dragging):** Temporary floating shelf (Dropover/Yoink-style) for parking files, browser images and text snippets across Spaces or apps, then dragging them out together.
 - **Extract Text or QR Code (`⇧⌘2`):** Select any area on screen (videos, slides, PDFs, images) to read it locally via Apple Vision and copy the result straight to the clipboard. QR codes (and Aztec, Data Matrix and PDF417 codes) are read too: a selection that is mostly a code copies its content, such as the link, and one with more text around it copies the text followed by the code's content.
 - **Pinned Screenshots (`⇧⌘6`):** Select any area on screen to float it always-on-top right where you captured it.
-  - Drag to move · Scroll to zoom (`30%–350%`) · `⌥`+Scroll to adjust opacity · Double-click (or `×`) to close · Right-click to copy the image or extract its text or QR code.
+  - Press `⌘C` right after capturing (or anytime after clicking a pin) to copy it to the clipboard · Drag to move · Scroll to zoom (`30%–350%`) · `⌥`+Scroll to adjust opacity · Double-click, `⌘W` or `×` to close · Right-click to copy the image or extract its text or QR code.
 - **Screen Ruler (`⇧⌘7`):** Hover inside any UI element or figure to measure automatic contrast-detected edges (`pt` & `px`), or drag a custom rectangle; click/release copies dimensions (`⌥`-click copies pixels).
 - **Color Picker (`⌃⌥P`):** Click anywhere on screen with the magnifier to copy that color as a hex code (`#RRGGBB`, sRGB). `⎋` cancels.
 - **Plain-Text Paste (`⇧⌘V`):** Strips formatting before pasting and restores the original rich clipboard afterwards, also when pressed several times in a row.
