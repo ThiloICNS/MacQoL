@@ -26,22 +26,27 @@ final class PlainTextPaster {
 
     private let pasteboard: NSPasteboard
     private let restoreDelay: TimeInterval
+    private let beforeOverwrite: () -> Void
     private let sendPaste: (_ didSend: @escaping () -> Void) -> Void
     private let didWritePasteboard: () -> Void
     private var pending: Pending?
 
     /// - Parameters:
+    ///   - beforeOverwrite: called before MacQoL replaces the pasteboard, so the clipboard history can record
+    ///     a copy made less than one poll interval ago.
     ///   - sendPaste: posts ⌘V to the frontmost app, possibly a little later, and calls `didSend` right
     ///     after posting it.
     ///   - didWritePasteboard: called after each pasteboard write, so the clipboard history can ignore it.
     init(
         pasteboard: NSPasteboard = .general,
         restoreDelay: TimeInterval = 0.18,
+        beforeOverwrite: @escaping () -> Void = {},
         sendPaste: @escaping (_ didSend: @escaping () -> Void) -> Void,
         didWritePasteboard: @escaping () -> Void = {}
     ) {
         self.pasteboard = pasteboard
         self.restoreDelay = restoreDelay
+        self.beforeOverwrite = beforeOverwrite
         self.sendPaste = sendPaste
         self.didWritePasteboard = didWritePasteboard
     }
@@ -69,6 +74,7 @@ final class PlainTextPaster {
             return
         }
 
+        beforeOverwrite()
         let original = Self.snapshot(of: pb)
         pb.clearContents()
         pb.setString(plainText, forType: .string)

@@ -39,6 +39,7 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
     }
 
     func show() {
+        manager.checkPasteboard()
         previousApp = NSWorkspace.shared.frontmostApplication
         refresh()
 
@@ -188,6 +189,7 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
     /// Pinned entries first (in the order they were pinned), then the rest, newest first. Selects `id` if
     /// it's still listed, else the first row.
     private func reloadFilteredEntries(selecting id: UUID? = nil) {
+        pendingQuickPaste = nil
         let q = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         filteredEntries = ClipboardManager.displayOrder(manager.entries).filter { $0.matches(query: q) }
         tableView.reloadData()
@@ -233,6 +235,11 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
             Log.clipboard.notice("History paste of files into \(targetApp?.bundleIdentifier ?? "no app", privacy: .public) (\(plainTextOnly ? "as paths" : "as files", privacy: .public)); ⌘V follows")
         }
         targetApp?.activate()
+
+        guard AccessibilityHelper.isTrusted else {
+            HUDToast.show("✓ Copied — press ⌘V to paste")
+            return
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.onPasteRequested?(plainTextOnly)
@@ -300,6 +307,10 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
                 finishQuickPaste()
             }
             return false
+        }
+
+        if !event.isARepeat {
+            pendingQuickPaste = nil
         }
 
         if let index = Self.quickPasteIndex(keyCode: event.keyCode, modifiers: event.modifierFlags) {
@@ -452,10 +463,18 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
         return container
     }
 
-    /// A file's icon by its extension (a folder's without one), so drawing rows never touches the disk.
+    /// A file's icon by its extension (trailing "/" marks directories), so drawing rows never touches the disk.
     private static func icon(forFileAt path: String) -> NSImage {
+        if path.hasSuffix("/") {
+            let trimmed = String(path.dropLast())
+            let ext = (trimmed as NSString).pathExtension
+            if !ext.isEmpty, let type = UTType(filenameExtension: ext), type.conforms(to: .package) {
+                return NSWorkspace.shared.icon(for: type)
+            }
+            return NSWorkspace.shared.icon(for: .folder)
+        }
         let ext = (path as NSString).pathExtension
-        let type = ext.isEmpty ? UTType.folder : (UTType(filenameExtension: ext) ?? .data)
+        let type = ext.isEmpty ? UTType.data : (UTType(filenameExtension: ext) ?? .data)
         return NSWorkspace.shared.icon(for: type)
     }
 }

@@ -392,6 +392,10 @@ final class AccessibilityHelper {
     /// Accessibility timeout than the event tap's hit-tests, and the frame is checked again shortly after
     /// and applied once more if the app hadn't taken it (some apps, e.g. Firefox, resize asynchronously).
     /// Calls made mid-drag, inside the event tap, pass `false` to stay quick.
+    static func clearPendingSettleCheck(for window: AXUIElement) {
+        latestSettleCheck.removeValue(forKey: windowKey(for: window))
+    }
+
     static func setFrame(_ rect: CGRect, of window: AXUIElement, settle: Bool = true, from current: CGRect? = nil) {
         if settle {
             AXUIElementSetMessagingTimeout(window, windowCommandTimeout)
@@ -622,7 +626,8 @@ final class AccessibilityHelper {
         maximized: Bool,
         visible: CGRect
     ) -> SavedWindowState? {
-        if var state = existing {
+        // Keep the earlier originalFrame only if the window wasn't manually resized since the previous snap
+        if var state = existing, isStillAsSnapped(current: frame, applied: state.appliedFrame) {
             state.appliedFrame = applied
             state.screenVisibleQuartz = visible
             state.appliedIsMaximized = maximized
@@ -678,9 +683,10 @@ final class AccessibilityHelper {
 
         // Otherwise maximize to current screen's visibleFrame
         let originalToKeep: CGRect
-        if let existing = savedStates[key]?.originalFrame,
-           existing.width < maxQuartz.width - 36 || existing.height < maxQuartz.height - 36 {
-            originalToKeep = existing
+        if let existing = savedStates[key],
+           isStillAsSnapped(current: currentFrame, applied: existing.appliedFrame),
+           (existing.originalFrame.width < maxQuartz.width - 36 || existing.originalFrame.height < maxQuartz.height - 36) {
+            originalToKeep = existing.originalFrame
         } else {
             originalToKeep = currentFrame
         }
@@ -701,6 +707,10 @@ final class AccessibilityHelper {
         guard let saved = savedStates[key],
               let currentFrame = frame(of: window),
               let screen = screen(containingQuartzRect: currentFrame) else {
+            return false
+        }
+        guard isStillAsSnapped(current: currentFrame, applied: saved.appliedFrame) else {
+            savedStates.removeValue(forKey: key)
             return false
         }
         let maxQuartz = appKitToQuartz(screen.visibleFrame)

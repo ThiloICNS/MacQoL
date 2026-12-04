@@ -150,9 +150,12 @@ struct KeyCombo: Equatable, Hashable {
 enum HotkeyAction: String, CaseIterable {
     case clipboardHistory
     case plainTextPaste
+    case toggleScratchpad
+    case toggleDropShelf
     case extractText
     case pinArea
     case pickColor
+    case screenRuler
     case leftHalf
     case rightHalf
     case topHalf
@@ -171,6 +174,9 @@ enum HotkeyAction: String, CaseIterable {
     case center
     case previousDisplay
     case nextDisplay
+    case applyWorkspace1
+    case applyWorkspace2
+    case applyWorkspace3
     case togglePause
 
     enum Group: CaseIterable {
@@ -180,22 +186,24 @@ enum HotkeyAction: String, CaseIterable {
 
         var title: String {
             switch self {
-            case .clipboardAndScreen: return "Clipboard & Screen"
-            case .windows: return "Windows"
+            case .clipboardAndScreen: return "Clipboard, Notes & Screen"
+            case .windows: return "Windows & Layouts"
             case .general: return "General"
             }
         }
     }
 
-    /// Shortcuts that move or resize the focused window.
+    /// Shortcuts that move or resize windows.
     var isWindowAction: Bool {
         switch self {
         case .leftHalf, .rightHalf, .topHalf, .bottomHalf,
              .leftThird, .centerThird, .rightThird, .leftTwoThirds, .rightTwoThirds,
              .topLeftQuarter, .topRightQuarter, .bottomLeftQuarter, .bottomRightQuarter,
-             .maximize, .restore, .center, .previousDisplay, .nextDisplay:
+             .maximize, .restore, .center, .previousDisplay, .nextDisplay,
+             .applyWorkspace1, .applyWorkspace2, .applyWorkspace3:
             return true
-        case .clipboardHistory, .plainTextPaste, .extractText, .pinArea, .pickColor, .togglePause:
+        case .clipboardHistory, .plainTextPaste, .toggleScratchpad, .toggleDropShelf,
+             .extractText, .pinArea, .pickColor, .screenRuler, .togglePause:
             return false
         }
     }
@@ -211,9 +219,12 @@ enum HotkeyAction: String, CaseIterable {
         switch self {
         case .clipboardHistory: return "Clipboard History"
         case .plainTextPaste: return "Paste as Plain Text"
+        case .toggleScratchpad: return "Scratchpad"
+        case .toggleDropShelf: return "Drop Shelf"
         case .extractText: return "Extract Text or QR Code"
         case .pinArea: return "Pin Screen Area"
         case .pickColor: return "Pick Color"
+        case .screenRuler: return "Screen Ruler"
         case .leftHalf: return "Left Half"
         case .rightHalf: return "Right Half"
         case .topHalf: return "Top Half"
@@ -232,6 +243,9 @@ enum HotkeyAction: String, CaseIterable {
         case .center: return "Center"
         case .previousDisplay: return "Move to Previous Display"
         case .nextDisplay: return "Move to Next Display"
+        case .applyWorkspace1: return "Apply Saved Layout 1"
+        case .applyWorkspace2: return "Apply Saved Layout 2"
+        case .applyWorkspace3: return "Apply Saved Layout 3"
         case .togglePause: return "Pause / Resume MacQoL"
         }
     }
@@ -244,9 +258,12 @@ enum HotkeyAction: String, CaseIterable {
         switch self {
         case .clipboardHistory: return KeyCombo(keyCode: UInt32(kVK_ANSI_V), carbonModifiers: controlOption)
         case .plainTextPaste: return KeyCombo(keyCode: UInt32(kVK_ANSI_V), carbonModifiers: commandShift)
+        case .toggleScratchpad: return KeyCombo(keyCode: UInt32(kVK_ANSI_N), carbonModifiers: controlOption)
+        case .toggleDropShelf: return KeyCombo(keyCode: UInt32(kVK_ANSI_D), carbonModifiers: controlOption)
         case .extractText: return KeyCombo(keyCode: UInt32(kVK_ANSI_2), carbonModifiers: commandShift)
         case .pinArea: return KeyCombo(keyCode: UInt32(kVK_ANSI_6), carbonModifiers: commandShift)
         case .pickColor: return KeyCombo(keyCode: UInt32(kVK_ANSI_P), carbonModifiers: controlOption)
+        case .screenRuler: return KeyCombo(keyCode: UInt32(kVK_ANSI_7), carbonModifiers: commandShift)
         case .leftHalf: return KeyCombo(keyCode: UInt32(kVK_LeftArrow), carbonModifiers: controlOption)
         case .rightHalf: return KeyCombo(keyCode: UInt32(kVK_RightArrow), carbonModifiers: controlOption)
         case .topHalf: return KeyCombo(keyCode: UInt32(kVK_UpArrow), carbonModifiers: controlOptionShift)
@@ -263,31 +280,47 @@ enum HotkeyAction: String, CaseIterable {
         case .center: return KeyCombo(keyCode: UInt32(kVK_ANSI_C), carbonModifiers: controlOption)
         case .previousDisplay: return KeyCombo(keyCode: UInt32(kVK_LeftArrow), carbonModifiers: controlOptionCommand)
         case .nextDisplay: return KeyCombo(keyCode: UInt32(kVK_RightArrow), carbonModifiers: controlOptionCommand)
+        case .applyWorkspace1, .applyWorkspace2, .applyWorkspace3: return nil
         case .togglePause: return nil
         }
     }
 
     /// The feature switch that has to be on for this shortcut to be live (shown in Settings when it's off).
     var featureName: String? {
+        switch self {
+        case .applyWorkspace1, .applyWorkspace2, .applyWorkspace3:
+            return nil
+        default:
+            break
+        }
         if isWindowAction {
             return "Window snapping shortcuts"
         }
         switch self {
         case .clipboardHistory: return "Record clipboard history"
         case .plainTextPaste: return "Plain-text paste shortcut"
-        case .extractText, .pinArea, .pickColor: return "Screen tool shortcuts (OCR, pin, color picker)"
+        case .toggleScratchpad: return "Floating scratchpad shortcut"
+        case .extractText, .pinArea, .pickColor, .screenRuler:
+            return "Screen tool shortcuts (OCR, pin, color picker, ruler)"
         default: return nil
         }
     }
 
     var isFeatureEnabled: Bool {
+        switch self {
+        case .applyWorkspace1, .applyWorkspace2, .applyWorkspace3:
+            return true
+        default:
+            break
+        }
         if isWindowAction {
             return Settings.shared.snapShortcuts
         }
         switch self {
         case .clipboardHistory: return Settings.shared.clipboardHistory
         case .plainTextPaste: return Settings.shared.plainTextPaste
-        case .extractText, .pinArea, .pickColor: return Settings.shared.screenTools
+        case .toggleScratchpad: return Settings.shared.scratchpad
+        case .extractText, .pinArea, .pickColor, .screenRuler: return Settings.shared.screenTools
         default: return true
         }
     }

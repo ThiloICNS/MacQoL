@@ -5,22 +5,36 @@ enum ColorPicker {
     /// Held while the loupe is open.
     private static var sampler: NSColorSampler?
 
+    static var isPicking: Bool {
+        sampler != nil
+    }
+
     static func pick() {
-        guard sampler == nil else { return }
-        let sampler = NSColorSampler()
-        self.sampler = sampler
-        sampler.show { color in
-            DispatchQueue.main.async {
-                Self.sampler = nil
-                guard let color else { return } // ⎋ cancels
-                guard let hex = hexString(for: color) else {
-                    HUDToast.show("Couldn't read that color")
-                    return
+        DispatchQueue.main.async {
+            guard sampler == nil else { return }
+            let previousApp = NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication
+            let sampler = NSColorSampler()
+            self.sampler = sampler
+
+            // Activate so the loupe reliably receives ⎋ to cancel in accessory mode
+            NSApp.activate(ignoringOtherApps: true)
+
+            sampler.show { color in
+                DispatchQueue.main.async {
+                    Self.sampler = nil
+                    if let previousApp, previousApp != NSRunningApplication.current {
+                        previousApp.activate()
+                    }
+                    guard let color else { return } // ⎋ cancels
+                    guard let hex = hexString(for: color) else {
+                        HUDToast.show("Couldn't read that color")
+                        return
+                    }
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(hex, forType: .string)
+                    HUDToast.show("✓ Copied \(hex)")
                 }
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(hex, forType: .string)
-                HUDToast.show("✓ Copied \(hex)")
             }
         }
     }

@@ -4,6 +4,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private let eventManager = EventManager()
     private let plainTextPaster = PlainTextPaster(
+        beforeOverwrite: { ClipboardManager.shared.checkPasteboard() },
         sendPaste: { didSend in SyntheticKeys.pasteAfterModifiersRelease(didSend: didSend) },
         didWritePasteboard: { ClipboardManager.shared.ignoreCurrentChangeCount() }
     )
@@ -13,33 +14,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pauseItem: NSMenuItem!
     private var excludeAppItem: NSMenuItem!
 
-    // Quick Action items
+    // Quick Action items (lean, action-focused menu!)
     private var openClipHistoryItem: NSMenuItem!
+    private var openScratchpadItem: NSMenuItem!
+    private var openDropShelfItem: NSMenuItem!
     private var captureOCRItem: NSMenuItem!
     private var pinAreaItem: NSMenuItem!
     private var pickColorItem: NSMenuItem!
+    private var screenRulerItem: NSMenuItem!
     private var closeAllPinsItem: NSMenuItem!
+
+    // Window Layouts submenu
+    private var layoutsMenuItem: NSMenuItem!
+    private var layoutsSubmenu: NSMenu!
 
     // Keep Awake submenu
     private var keepAwakeMenuItem: NSMenuItem!
     private var keepAwakeOffItem: NSMenuItem!
     private var keepAwakeIndefItem: NSMenuItem!
-
-    // Feature toggles
-    private var doubleClickItem: NSMenuItem!
-    private var dragSnapItem: NSMenuItem!
-    private var unsnapOnDragItem: NSMenuItem!
-    private var modifierDragItem: NSMenuItem!
-    private var snapShortcutsItem: NSMenuItem!
-
-    private var invertScrollItem: NSMenuItem!
-    private var smoothScrollItem: NSMenuItem!
-    private var sideButtonsItem: NSMenuItem!
-    private var plainTextPasteItem: NSMenuItem!
-    private var clipboardHistoryToggleItem: NSMenuItem!
-    private var screenToolsToggleItem: NSMenuItem!
-
-    private var launchAtLoginItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         KeepAwakeManager.shared.onStateChanged = { [weak self] in
@@ -53,8 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         ClipboardHistoryPanel.shared.onPasteRequested = { _ in
-            // ⇧↵ ("paste as plain text") is often still held at this point
             SyntheticKeys.pasteAfterModifiersRelease()
+        }
+        eventManager.onDragShakeDetected = { quartzPt in
+            DropShelfWindow.shared.summonFromShake(atQuartzPoint: quartzPt)
         }
         HotkeyManager.shared.onAction = { [weak self] action in
             self?.perform(action)
@@ -66,8 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(stateDidChange), name: Settings.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(stateDidChange), name: FeatureGate.didChangeNotification, object: nil)
+        center.addObserver(self, selector: #selector(stateDidChange), name: WorkspaceManager.didChangeNotification, object: nil)
 
-        // Shortcuts don't need Accessibility permission; the mouse features do (event tap)
         HotkeyManager.shared.start()
         startOrPollPermissions()
     }
@@ -76,6 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionTimer?.invalidate()
         ClipboardManager.shared.stopMonitoring()
         ClipboardManager.shared.flushPendingWrites()
+        ScratchpadPanel.shared.flushPendingWrites()
+        DropShelfWindow.shared.cleanupTemporaryFiles()
         KeepAwakeManager.shared.disable()
         eventManager.stop()
     }
@@ -84,7 +80,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func perform(_ action: HotkeyAction) {
         if action.isWindowAction {
-            // Tells a shortcut that never arrived apart from one that found no window to act on
             let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "no app"
             Log.windows.notice("Window shortcut \(action.rawValue, privacy: .public) pressed, \(front, privacy: .public) in front")
         }
@@ -93,12 +88,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ClipboardHistoryPanel.shared.toggle()
         case .plainTextPaste:
             plainTextPaster.paste()
+        case .toggleScratchpad:
+            ScratchpadPanel.shared.toggle()
+        case .toggleDropShelf:
+            DropShelfWindow.shared.toggle()
         case .extractText:
             ScreenToolsManager.shared.captureAndOCR()
         case .pinArea:
             ScreenToolsManager.shared.captureAndPin()
         case .pickColor:
             ColorPicker.pick()
+        case .screenRuler:
+            ScreenRulerOverlay.shared.start()
         case .leftHalf:
             AccessibilityHelper.snapFocusedWindow(to: .leftHalf, cycle: Settings.shared.cycleSnapSizes)
         case .rightHalf:
@@ -135,15 +136,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             AccessibilityHelper.moveFocusedWindowToScreen(direction: -1)
         case .nextDisplay:
             AccessibilityHelper.moveFocusedWindowToScreen(direction: 1)
+        case .applyWorkspace1:
+            WorkspaceManager.shared.apply(at: 0)
+        case .applyWorkspace2:
+            WorkspaceManager.shared.apply(at: 1)
+        case .applyWorkspace3:
+            WorkspaceManager.shared.apply(at: 2)
         case .togglePause:
-            // Pausing re-registers every hot key; don't do that inside this hot key's own Carbon callback
             DispatchQueue.main.async { [weak self] in
                 self?.togglePause()
             }
         }
     }
 
-    // MARK: - Menu Bar Setup
+    // MARK: - Lean, Action-Focused Menu Bar Setup
 
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -163,20 +169,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // Quick Actions (Clipboard History, OCR, Pin); refreshMenuState adds the current shortcuts to the titles
+        // Clipboard, Notes & Shelf
         openClipHistoryItem = makeItem("Clipboard History…", action: #selector(openClipboardHistory))
+        openScratchpadItem = makeItem("Scratchpad…", action: #selector(openScratchpad))
+        openDropShelfItem = makeItem("Drop Shelf…", action: #selector(openDropShelf))
+        menu.addItem(openClipHistoryItem)
+        menu.addItem(openScratchpadItem)
+        menu.addItem(openDropShelfItem)
+
+        menu.addItem(.separator())
+
+        // Screen Tools
         captureOCRItem = makeItem("Extract Text or QR Code…", action: #selector(triggerOCR))
         pinAreaItem = makeItem("Pin Screen Area…", action: #selector(triggerPinArea))
         pickColorItem = makeItem("Pick Color…", action: #selector(triggerPickColor))
+        screenRulerItem = makeItem("Measure on Screen…", action: #selector(triggerScreenRuler))
         closeAllPinsItem = makeItem("Close All Pins", action: #selector(closeAllPins))
 
-        menu.addItem(openClipHistoryItem)
         menu.addItem(captureOCRItem)
         menu.addItem(pinAreaItem)
         menu.addItem(pickColorItem)
+        menu.addItem(screenRulerItem)
         menu.addItem(closeAllPinsItem)
 
         menu.addItem(.separator())
+
+        // Window Layouts submenu
+        layoutsMenuItem = NSMenuItem(title: "Window Layouts", action: nil, keyEquivalent: "")
+        layoutsSubmenu = NSMenu()
+        layoutsMenuItem.submenu = layoutsSubmenu
+        menu.addItem(layoutsMenuItem)
 
         // Keep Awake submenu
         keepAwakeMenuItem = NSMenuItem(title: "Keep Awake: Off", action: nil, keyEquivalent: "")
@@ -196,48 +218,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // Windows section
-        doubleClickItem = makeItem("Double-Click Titlebar to Maximize", action: #selector(toggleDoubleClick))
-        dragSnapItem = makeItem("Drag-to-Edge Window Snapping", action: #selector(toggleDragSnap))
-        unsnapOnDragItem = makeItem("Unsnap Window on Drag", action: #selector(toggleUnsnapOnDrag))
-        modifierDragItem = makeItem("⌃⌘ + Drag to Move / Resize", action: #selector(toggleModifierDrag))
-        snapShortcutsItem = makeItem("Window Snapping Shortcuts", action: #selector(toggleSnapShortcuts))
-
-        menu.addItem(doubleClickItem)
-        menu.addItem(dragSnapItem)
-        menu.addItem(unsnapOnDragItem)
-        menu.addItem(modifierDragItem)
-        menu.addItem(snapShortcutsItem)
-
-        menu.addItem(.separator())
-
-        // Mouse, Clipboard & Screen section
-        invertScrollItem = makeItem("Invert Mouse Scroll Wheel", action: #selector(toggleInvertScroll))
-        smoothScrollItem = makeItem("Smooth Mouse Scrolling", action: #selector(toggleSmoothScroll))
-        sideButtonsItem = makeItem("Mouse Side Buttons (Back / Forward)", action: #selector(toggleSideButtons))
-        plainTextPasteItem = makeItem("Plain-Text Paste Shortcut", action: #selector(togglePlainTextPaste))
-        clipboardHistoryToggleItem = makeItem("Record Clipboard History", action: #selector(toggleClipboardHistory))
-        screenToolsToggleItem = makeItem("Screen Tool Shortcuts (OCR, Pin, Color Picker)", action: #selector(toggleScreenTools))
-        let clearHistoryItem = makeItem("Clear Clipboard History", action: #selector(clearClipboardHistory))
-
-        menu.addItem(invertScrollItem)
-        menu.addItem(smoothScrollItem)
-        menu.addItem(sideButtonsItem)
-        menu.addItem(plainTextPasteItem)
-        menu.addItem(clipboardHistoryToggleItem)
-        menu.addItem(screenToolsToggleItem)
-        menu.addItem(clearHistoryItem)
-
-        menu.addItem(.separator())
-
-        launchAtLoginItem = makeItem("Launch at Login", action: #selector(toggleLaunchAtLogin))
-        menu.addItem(launchAtLoginItem)
-
         let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
-
-        menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "Quit MacQoL", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
@@ -253,9 +236,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
-    /// `base` with `action`'s current shortcut appended, e.g. "Clipboard History… (⌃⌥V)".
-    /// Shown as text on purpose: as a live key equivalent, pressing the shortcut while this menu is open
-    /// could fire both the menu item and the global shortcut (and toggle Pause twice).
     private func title(_ base: String, showing action: HotkeyAction) -> String {
         guard action.isFeatureEnabled, let combo = Settings.shared.shortcut(for: action) else {
             return base
@@ -288,6 +268,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshMenuState()
     }
 
+    private func rebuildLayoutsSubmenu() {
+        layoutsSubmenu.removeAllItems()
+        let saved = WorkspaceManager.shared.snapshots
+        if saved.isEmpty {
+            let empty = NSMenuItem(title: "No Saved Layouts", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            layoutsSubmenu.addItem(empty)
+        } else {
+            for (idx, snapshot) in saved.enumerated() {
+                let shortcutAction: HotkeyAction? = switch idx {
+                case 0: .applyWorkspace1
+                case 1: .applyWorkspace2
+                case 2: .applyWorkspace3
+                default: nil
+                }
+                let itemTitle = shortcutAction.map { title(snapshot.name, showing: $0) } ?? snapshot.name
+                let item = makeItem(itemTitle, action: #selector(applyLayoutFromMenu(_:)))
+                item.tag = idx
+                layoutsSubmenu.addItem(item)
+            }
+        }
+        layoutsSubmenu.addItem(.separator())
+        layoutsSubmenu.addItem(makeItem("Save Current Window Layout…", action: #selector(saveCurrentLayoutFromMenu)))
+        layoutsSubmenu.addItem(makeItem("Manage Layouts…", action: #selector(openLayoutsSettings)))
+    }
+
     private func refreshMenuState() {
         let paused = FeatureGate.shared.isPaused
         if eventManager.isRunning {
@@ -300,7 +306,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         pauseItem.title = title(paused ? "Resume MacQoL" : "Pause MacQoL", showing: .togglePause)
 
-        // "Disable in <App>" for whichever app is in front (opening this menu doesn't change that)
         if let app = NSWorkspace.shared.frontmostApplication,
            let bundleID = app.bundleIdentifier,
            bundleID != Bundle.main.bundleIdentifier {
@@ -314,31 +319,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         openClipHistoryItem.title = title("Clipboard History…", showing: .clipboardHistory)
+        openScratchpadItem.title = title("Scratchpad…", showing: .toggleScratchpad)
+        openDropShelfItem.title = title("Drop Shelf…", showing: .toggleDropShelf)
         captureOCRItem.title = title("Extract Text or QR Code…", showing: .extractText)
         pinAreaItem.title = title("Pin Screen Area…", showing: .pinArea)
         pickColorItem.title = title("Pick Color…", showing: .pickColor)
+        screenRulerItem.title = title("Measure on Screen…", showing: .screenRuler)
 
         let pinCount = ScreenToolsManager.shared.activePinCount
         closeAllPinsItem.isHidden = (pinCount == 0)
         closeAllPinsItem.title = "Close All Pins (\(pinCount))"
 
-        keepAwakeMenuItem.title = "Keep Awake: \(KeepAwakeManager.shared.statusDescription)"
+        rebuildLayoutsSubmenu()
+
+        let awakeStatus = KeepAwakeManager.shared.statusDescription
+        keepAwakeMenuItem.title = "Keep Awake: \(awakeStatus)"
         keepAwakeOffItem.state = KeepAwakeManager.shared.isActive ? .off : .on
+        keepAwakeIndefItem.state = (awakeStatus == "On (Indefinite)") ? .on : .off
 
-        doubleClickItem.state = Settings.shared.doubleClickMaximize ? .on : .off
-        dragSnapItem.state = Settings.shared.dragToSnap ? .on : .off
-        unsnapOnDragItem.state = Settings.shared.unsnapOnDrag ? .on : .off
-        modifierDragItem.state = Settings.shared.modifierDrag ? .on : .off
-        snapShortcutsItem.state = Settings.shared.snapShortcuts ? .on : .off
-
-        invertScrollItem.state = Settings.shared.invertMouseScroll ? .on : .off
-        smoothScrollItem.state = Settings.shared.smoothMouseScroll ? .on : .off
-        sideButtonsItem.state = Settings.shared.mouseSideButtons ? .on : .off
-        plainTextPasteItem.state = Settings.shared.plainTextPaste ? .on : .off
-        clipboardHistoryToggleItem.state = Settings.shared.clipboardHistory ? .on : .off
-        screenToolsToggleItem.state = Settings.shared.screenTools ? .on : .off
-
-        launchAtLoginItem.state = Settings.shared.launchAtLogin ? .on : .off
         updateStatusIcon()
     }
 
@@ -350,8 +348,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Permissions
 
-    /// Shortcuts that act on other apps are only registered once Accessibility is granted (see
-    /// `HotkeyAction.needsAccessibility`), so registration is refreshed when the permission arrives.
     private func startOrPollPermissions() {
         if AccessibilityHelper.isTrusted && eventManager.start() {
             permissionTimer?.invalidate()
@@ -379,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: - Actions
+    // MARK: - Actions (deferred after menu dismissal where UI opens)
 
     @objc private func requestPermission() {
         AccessibilityHelper.requestAccessibilityPermission()
@@ -389,9 +385,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openSettings() {
-        // Once the status menu has fully closed, so its dismissal can't push the new window back
         DispatchQueue.main.async {
             SettingsWindowController.shared.show(registry: HotkeyManager.shared)
+        }
+    }
+
+    @objc private func openLayoutsSettings() {
+        DispatchQueue.main.async {
+            SettingsWindowController.shared.show(registry: HotkeyManager.shared, tab: .layouts)
+        }
+    }
+
+    @objc private func saveCurrentLayoutFromMenu() {
+        WorkspaceManager.shared.promptToSaveCurrentLayout()
+    }
+
+    @objc private func applyLayoutFromMenu(_ sender: NSMenuItem) {
+        let index = sender.tag
+        DispatchQueue.main.async {
+            WorkspaceManager.shared.apply(at: index)
         }
     }
 
@@ -412,32 +424,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openClipboardHistory() {
-        ClipboardHistoryPanel.shared.show()
+        DispatchQueue.main.async {
+            ClipboardHistoryPanel.shared.show()
+        }
+    }
+
+    @objc private func openScratchpad() {
+        DispatchQueue.main.async {
+            ScratchpadPanel.shared.show()
+        }
+    }
+
+    @objc private func openDropShelf() {
+        DispatchQueue.main.async {
+            DropShelfWindow.shared.showNearCursor()
+        }
     }
 
     @objc private func triggerOCR() {
-        ScreenToolsManager.shared.captureAndOCR()
+        DispatchQueue.main.async {
+            ScreenToolsManager.shared.captureAndOCR()
+        }
     }
 
     @objc private func triggerPinArea() {
-        ScreenToolsManager.shared.captureAndPin()
+        DispatchQueue.main.async {
+            ScreenToolsManager.shared.captureAndPin()
+        }
     }
 
     @objc private func triggerPickColor() {
         ColorPicker.pick()
     }
 
-    @objc private func closeAllPins() {
-        ScreenToolsManager.shared.closeAllPins()
+    @objc private func triggerScreenRuler() {
+        ScreenRulerOverlay.shared.start()
     }
 
-    @objc private func clearClipboardHistory() {
-        let keptPinned = ClipboardManager.shared.clearAll()
-        switch keptPinned {
-        case 0: HUDToast.show("Clipboard history cleared")
-        case 1: HUDToast.show("Clipboard history cleared (1 pinned item kept)")
-        default: HUDToast.show("Clipboard history cleared (\(keptPinned) pinned items kept)")
-        }
+    @objc private func closeAllPins() {
+        ScreenToolsManager.shared.closeAllPins()
     }
 
     @objc private func keepAwakeOff() {
@@ -458,56 +483,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func keepAwake2Hours() {
         KeepAwakeManager.shared.enable(durationSeconds: 120 * 60)
-    }
-
-    // Settings setters post a change notification, which refreshes the menu (stateDidChange)
-
-    @objc private func toggleDoubleClick() {
-        Settings.shared.doubleClickMaximize.toggle()
-    }
-
-    @objc private func toggleDragSnap() {
-        Settings.shared.dragToSnap.toggle()
-    }
-
-    @objc private func toggleUnsnapOnDrag() {
-        Settings.shared.unsnapOnDrag.toggle()
-    }
-
-    @objc private func toggleModifierDrag() {
-        Settings.shared.modifierDrag.toggle()
-    }
-
-    @objc private func toggleSnapShortcuts() {
-        Settings.shared.snapShortcuts.toggle()
-    }
-
-    @objc private func toggleInvertScroll() {
-        Settings.shared.invertMouseScroll.toggle()
-    }
-
-    @objc private func toggleSmoothScroll() {
-        Settings.shared.smoothMouseScroll.toggle()
-    }
-
-    @objc private func toggleSideButtons() {
-        Settings.shared.mouseSideButtons.toggle()
-    }
-
-    @objc private func togglePlainTextPaste() {
-        Settings.shared.plainTextPaste.toggle()
-    }
-
-    @objc private func toggleClipboardHistory() {
-        Settings.shared.clipboardHistory.toggle()
-    }
-
-    @objc private func toggleScreenTools() {
-        Settings.shared.screenTools.toggle()
-    }
-
-    @objc private func toggleLaunchAtLogin() {
-        Settings.shared.launchAtLogin.toggle()
     }
 
     @objc private func quitApp() {

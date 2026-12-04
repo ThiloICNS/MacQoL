@@ -11,21 +11,29 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     static let shared = SettingsWindowController()
 
     private var window: NSWindow?
-    /// The app that was in front before Settings opened; it gets focus back when Settings closes.
+    private var model: SettingsModel?
+    /// The app that was in front before Settings opened; it gets focus back when Settings closes while active.
     private weak var appToReactivate: NSRunningApplication?
+    private var resignObserver: NSObjectProtocol?
 
     /// The window's size when there's room for it; on smaller screens it starts smaller and its form scrolls.
-    static let idealContentSize = NSSize(width: 560, height: 830)
+    static let idealContentSize = NSSize(width: 580, height: 760)
 
-    func show(registry: ShortcutRegistry) {
+    func show(registry: ShortcutRegistry, tab: SettingsModel.Tab? = nil) {
         let window: NSWindow
         if let existing = self.window {
             window = existing
         } else {
-            window = Self.makeWindow(registry: registry)
+            let built = Self.makeWindow(registry: registry)
+            window = built.window
+            self.model = built.model
             window.delegate = self
             self.window = window
         }
+        if let tab {
+            model?.selectedTab = tab
+        }
+
         // Fit the screen being worked on: the window is reused and may last have been on another display
         let mouse = NSEvent.mouseLocation
         if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main {
@@ -34,18 +42,29 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if !NSApp.isActive {
             appToReactivate = NSWorkspace.shared.frontmostApplication
         }
-        // The system may hold back an accessory app's activation (then the window opened behind other
-        // apps' windows and took a second click): ask for it, and bring the window up regardless.
+        installResignObserverIfNeeded()
+
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
     }
 
+    private func installResignObserverIfNeeded() {
+        guard resignObserver == nil else { return }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            // User switched to another app while Settings stayed open: don't yank focus back to an older app later
+            self?.appToReactivate = nil
+        }
+    }
+
     /// Builds the window. Separate from `show` so tests can create it offscreen.
-    static func makeWindow(registry: ShortcutRegistry) -> NSWindow {
+    static func makeWindow(registry: ShortcutRegistry) -> (window: NSWindow, model: SettingsModel) {
         let model = SettingsModel(registry: registry)
         let hosting = NSHostingController(rootView: SettingsView(model: model))
-        // The window only takes the content's minimum size; its height is left to the screen and the user
         hosting.sizingOptions = [.minSize]
         let window = SettingsWindow(contentViewController: hosting)
         window.title = "MacQoL Settings"
@@ -53,7 +72,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.setContentSize(idealContentSize)
         model.hostWindow = window
-        return window
+        return (window, model)
     }
 
     /// Shrinks `window` to fit `visible` if it's too big, and moves it fully inside if it isn't already.
@@ -71,15 +90,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         // Ends a recording in progress, which brings the global shortcuts back
         window?.makeFirstResponder(nil)
-        // An accessory app keeps focus after its last window closes; hand it back
-        if let app = appToReactivate, app != NSRunningApplication.current {
+        // Only hand focus back when MacQoL itself is currently active
+        if NSApp.isActive, let app = appToReactivate, app != NSRunningApplication.current {
             app.activate()
         }
         appToReactivate = nil
     }
 }
 
-/// Closes with ⌘W: an accessory app has no menu bar to provide it.
 private final class SettingsWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if super.performKeyEquivalent(with: event) {
@@ -96,8 +114,6 @@ private final class SettingsWindow: NSWindow {
 
 // MARK: - Model
 
-/// Bridges `Settings`, `FeatureGate` and the shortcut registry to SwiftUI. Re-renders on every change,
-/// whether it came from this window or from the menu bar menu.
 final class SettingsModel: ObservableObject {
     struct AppInfo: Identifiable {
         let id: String // bundle identifier
@@ -112,20 +128,18 @@ final class SettingsModel: ObservableObject {
 
     enum Tab: Hashable {
         case general
+        case layouts
         case shortcuts
         case excludedApps
     }
 
     let registry: ShortcutRegistry
-    /// For attaching the app chooser as a sheet.
     weak var hostWindow: NSWindow?
 
-    // View state lives here rather than in SwiftUI `@State`: with the macOS 27 SDK `@State` is a macro,
-    // and the Command Line Tools don't ship the SwiftUI macro plugin.
     @Published var selectedTab: Tab
     @Published var excludedSelection = Set<String>()
+    @Published var newLayoutName: String = ""
 
-    /// Why the shortcut the user just tried to assign was refused, shown under that action's row.
     @Published private var rejection: (action: HotkeyAction, message: String)?
     private var observers: [NSObjectProtocol] = []
 
@@ -133,7 +147,13 @@ final class SettingsModel: ObservableObject {
         self.registry = registry
         self.selectedTab = selectedTab
         let center = NotificationCenter.default
-        for name in [Settings.didChangeNotification, FeatureGate.didChangeNotification, .macQoLHotkeysDidChange] {
+        let names: [Notification.Name] = [
+            Settings.didChangeNotification,
+            FeatureGate.didChangeNotification,
+            .macQoLHotkeysDidChange,
+            WorkspaceManager.didChangeNotification
+        ]
+        for name in names {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.objectWillChange.send()
             })
@@ -160,17 +180,24 @@ final class SettingsModel: ObservableObject {
         )
     }
 
+    func clearClipboardHistory() {
+        let keptPinned = ClipboardManager.shared.clearAll()
+        switch keptPinned {
+        case 0: HUDToast.show("Clipboard history cleared")
+        case 1: HUDToast.show("Clipboard history cleared (1 pinned item kept)")
+        default: HUDToast.show("Clipboard history cleared (\(keptPinned) pinned items kept)")
+        }
+    }
+
     // MARK: Shortcuts
 
     func shortcut(for action: HotkeyAction) -> KeyCombo? {
         Settings.shared.shortcut(for: action)
     }
 
-    /// Why `combo` can't be assigned to `action`, or nil if it can.
     func rejectionReason(for combo: KeyCombo, action: HotkeyAction) -> String? {
         let modifiers = combo.modifierFlags
-        if modifiers == .option || modifiers == [.option, .shift] {
-            // On Mac layouts these type characters (⌥L is "@" on German) and move by word in text
+        if !combo.isFunctionKey && (modifiers == .option || modifiers == [.option, .shift]) {
             return "Add ⌘ or ⌃: ⌥ and ⌥⇧ alone are needed for typing and text editing"
         }
         if let other = HotkeyAction.allCases.first(where: { $0 != action && Settings.shared.shortcut(for: $0) == combo }) {
@@ -194,13 +221,11 @@ final class SettingsModel: ObservableObject {
         Settings.shared.resetAllShortcuts()
     }
 
-    /// Global shortcuts are released while a field records, so the field receives the keys.
     func recordingChanged(_ isRecording: Bool) {
         if isRecording {
             rejection = nil
             registry.suspend()
         } else {
-            // Deferred: recording can end while SwiftUI is removing the field (switching tabs)
             DispatchQueue.main.async { [registry] in
                 registry.resume()
             }
@@ -223,13 +248,26 @@ final class SettingsModel: ObservableObject {
         return nil
     }
 
+    // MARK: Layouts (Workspaces)
+
+    var layouts: [WorkspaceSnapshot] {
+        WorkspaceManager.shared.snapshots
+    }
+
+    func saveCurrentLayout() {
+        let name = newLayoutName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetName = name.isEmpty ? "Workspace \(layouts.count + 1)" : name
+        if WorkspaceManager.shared.captureCurrent(name: targetName) != nil {
+            newLayoutName = ""
+        }
+    }
+
     // MARK: Excluded apps
 
     var excludedApps: [AppInfo] {
         Settings.shared.excludedBundleIDs.map(Self.appInfo(for:))
     }
 
-    /// Regular apps that are running and not excluded yet, for the Add menu.
     var runningAppsToAdd: [AppInfo] {
         let excluded = Set(Settings.shared.excludedBundleIDs)
         var seen = Set<String>()
@@ -272,7 +310,6 @@ final class SettingsModel: ObservableObject {
             self?.addExcluded(panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier })
         }
         if let window = hostWindow {
-            // Attached to the Settings window rather than floating free
             panel.beginSheetModal(for: window, completionHandler: finish)
         } else {
             finish(panel.runModal())
@@ -303,6 +340,9 @@ struct SettingsView: View {
             GeneralSettingsView(model: model)
                 .tabItem { Text("General") }
                 .tag(SettingsModel.Tab.general)
+            LayoutsSettingsView(model: model)
+                .tabItem { Text("Layouts") }
+                .tag(SettingsModel.Tab.layouts)
             ShortcutSettingsView(model: model)
                 .tabItem { Text("Shortcuts") }
                 .tag(SettingsModel.Tab.shortcuts)
@@ -313,7 +353,7 @@ struct SettingsView: View {
         .padding()
         .frame(
             minWidth: 520, idealWidth: SettingsWindowController.idealContentSize.width, maxWidth: .infinity,
-            minHeight: 400, idealHeight: SettingsWindowController.idealContentSize.height, maxHeight: .infinity
+            minHeight: 420, idealHeight: SettingsWindowController.idealContentSize.height, maxHeight: .infinity
         )
     }
 }
@@ -339,18 +379,98 @@ private struct GeneralSettingsView: View {
                 Toggle("Window snapping shortcuts", isOn: model.binding(\.snapShortcuts))
                 Toggle("Repeat Left/Right Half to cycle ½ → ⅔ → ⅓", isOn: model.binding(\.cycleSnapSizes))
             }
-            Section("Mouse") {
+            Section("Mouse & Dragging") {
                 Toggle("Invert scroll wheel (trackpad unaffected)", isOn: model.binding(\.invertMouseScroll))
                 Toggle("Smooth scrolling for mouse wheels", isOn: model.binding(\.smoothMouseScroll))
                 Toggle("Side buttons go back / forward", isOn: model.binding(\.mouseSideButtons))
+                Toggle("Shake mouse while dragging files/images to summon Drop Shelf", isOn: model.binding(\.dropShelfShake))
             }
-            Section("Clipboard & Screen") {
+            Section("Clipboard, Notes & Screen") {
                 Toggle("Record clipboard history", isOn: model.binding(\.clipboardHistory))
                 Toggle("Plain-text paste shortcut", isOn: model.binding(\.plainTextPaste))
-                Toggle("Screen tool shortcuts (OCR, pin, color picker)", isOn: model.binding(\.screenTools))
+                Toggle("Floating scratchpad shortcut", isOn: model.binding(\.scratchpad))
+                Toggle("Screen tool shortcuts (OCR, pin, color picker, ruler)", isOn: model.binding(\.screenTools))
+                HStack {
+                    Text("Removes unpinned clipboard items; pinned items are kept.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Clear Clipboard History") {
+                        model.clearClipboardHistory()
+                    }
+                }
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct LayoutsSettingsView: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Save arrangements of your open windows (stored proportionally so they adapt between laptop and external displays). You can trigger saved layouts from the menu bar or assign shortcuts to the first three slots in Shortcuts.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                TextField("Layout name (e.g. Paper Writing, Coding)…", text: $model.newLayoutName)
+                    .textFieldStyle(.roundedBorder)
+                Button("Save Current Windows") {
+                    model.saveCurrentLayout()
+                }
+            }
+
+            List {
+                ForEach(Array(model.layouts.enumerated()), id: \.element.id) { index, snapshot in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(snapshot.name)
+                                    .font(.headline)
+                                if index < 3 {
+                                    Text("Slot \(index + 1)")
+                                        .font(.caption2)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Color.secondary.opacity(0.15))
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            Text(snapshot.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Apply") {
+                            WorkspaceManager.shared.apply(snapshot)
+                        }
+                        Button("Update") {
+                            WorkspaceManager.shared.captureCurrent(name: snapshot.name, replacingID: snapshot.id)
+                        }
+                        .help("Overwrite this layout with currently visible windows")
+                        Button(role: .destructive) {
+                            WorkspaceManager.shared.remove(id: snapshot.id)
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Delete layout")
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            .listStyle(.bordered(alternatesRowBackgrounds: true))
+            .overlay {
+                if model.layouts.isEmpty {
+                    Text("No saved window layouts yet")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(8)
     }
 }
 
@@ -395,8 +515,6 @@ private struct ShortcutRow: View {
                 onRecordingChange: { model.recordingChanged($0) }
             )
             .frame(width: 150, height: 24)
-            // Form rows align label and content on their text baselines, and SwiftUI doesn't read
-            // one from the AppKit field: place it at the field's text (about 16 pt down in 24 pt).
             .alignmentGuide(.firstTextBaseline) { _ in 16 }
             .alignmentGuide(.lastTextBaseline) { _ in 16 }
         } label: {

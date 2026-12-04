@@ -315,7 +315,11 @@ final class ClipboardManager {
         guard let items = try? JSONDecoder().decode([Lossy].self, from: data) else {
             return nil
         }
-        return items.compactMap(\.entry)
+        let decoded = items.compactMap(\.entry)
+        if !items.isEmpty && decoded.isEmpty {
+            return nil
+        }
+        return decoded
     }
 
     /// The paths of the files on `pb`. Finder puts file reference URLs (file:///.file/id=…) there, which

@@ -22,6 +22,8 @@ final class Settings {
         static let plainTextPaste = "plainTextPaste"
         static let clipboardHistory = "clipboardHistory"
         static let screenTools = "screenTools"
+        static let scratchpad = "scratchpad"
+        static let dropShelfShake = "dropShelfShake"
         static let excludedBundleIDs = "excludedBundleIDs"
         static let skipClipboardHistoryForExcludedApps = "skipClipboardHistoryForExcludedApps"
         static let shortcutPrefix = "shortcut."
@@ -41,6 +43,8 @@ final class Settings {
             Keys.plainTextPaste: true,
             Keys.clipboardHistory: true,
             Keys.screenTools: true,
+            Keys.scratchpad: true,
+            Keys.dropShelfShake: true,
             Keys.skipClipboardHistoryForExcludedApps: true
         ])
     }
@@ -113,6 +117,16 @@ final class Settings {
     var screenTools: Bool {
         get { defaults.bool(forKey: Keys.screenTools) }
         set { setBool(newValue, forKey: Keys.screenTools) }
+    }
+
+    var scratchpad: Bool {
+        get { defaults.bool(forKey: Keys.scratchpad) }
+        set { setBool(newValue, forKey: Keys.scratchpad) }
+    }
+
+    var dropShelfShake: Bool {
+        get { defaults.bool(forKey: Keys.dropShelfShake) }
+        set { setBool(newValue, forKey: Keys.dropShelfShake) }
     }
 
     var launchAtLogin: Bool {

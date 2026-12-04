@@ -5,6 +5,7 @@ final class SmoothScroller {
     static let syntheticEventTag: Int64 = 0x4D514F4C // "MQOL"
 
     private let queue = DispatchQueue(label: "com.local.MacQoL.smoothScroller", qos: .userInteractive)
+    private let privateSource = CGEventSource(stateID: .privateState)
     private var timer: DispatchSourceTimer?
 
     private var remainingY: Double = 0
@@ -30,7 +31,7 @@ final class SmoothScroller {
 
             self.remainingY += deltaY * self.pixelsPerNotch
             self.remainingX += deltaX * self.pixelsPerNotch
-            self.currentFlags = flags
+            self.currentFlags = flags.intersection([.maskShift, .maskAlternate])
 
             self.startTimerIfNeeded()
         }
@@ -61,29 +62,40 @@ final class SmoothScroller {
     }
 
     private func tick() {
-        let stepY = remainingY * smoothingFactor
-        let stepX = remainingX * smoothingFactor
+        let emitY: Int32
+        if abs(remainingY) < 1.0 {
+            emitY = Int32(remainingY.rounded())
+            remainingY = 0
+        } else {
+            let step = remainingY * smoothingFactor
+            let rounded = Int32(step.rounded())
+            emitY = rounded != 0 ? rounded : (remainingY > 0 ? 1 : -1)
+            remainingY -= Double(emitY)
+        }
 
-        remainingY -= stepY
-        remainingX -= stepX
-
-        let emitY = Int32(stepY.rounded())
-        let emitX = Int32(stepX.rounded())
+        let emitX: Int32
+        if abs(remainingX) < 1.0 {
+            emitX = Int32(remainingX.rounded())
+            remainingX = 0
+        } else {
+            let step = remainingX * smoothingFactor
+            let rounded = Int32(step.rounded())
+            emitX = rounded != 0 ? rounded : (remainingX > 0 ? 1 : -1)
+            remainingX -= Double(emitX)
+        }
 
         if emitY != 0 || emitX != 0 {
             postSmoothScroll(pixelY: emitY, pixelX: emitX, flags: currentFlags)
         }
 
-        if abs(remainingY) < 0.35 && abs(remainingX) < 0.35 {
-            remainingY = 0
-            remainingX = 0
+        if remainingY == 0 && remainingX == 0 {
             stopTimer()
         }
     }
 
     private func postSmoothScroll(pixelY: Int32, pixelX: Int32, flags: CGEventFlags) {
         guard let event = CGEvent(
-            scrollWheelEvent2Source: nil,
+            scrollWheelEvent2Source: privateSource,
             units: .pixel,
             wheelCount: 2,
             wheel1: pixelY,
@@ -94,11 +106,9 @@ final class SmoothScroller {
         }
 
         event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
-        // Preserve modifiers like Command (zoom) or Shift while scrolling
-        let relevantFlags = flags.intersection([.maskCommand, .maskShift, .maskAlternate, .maskControl])
-        if !relevantFlags.isEmpty {
-            event.flags = relevantFlags
-        }
+        // Always set flags explicitly (including empty []) on privateSource so pressing ⌘C/⌘W during
+        // the momentum tail never inherits live HID .maskCommand ("zoom bomb").
+        event.flags = flags
         event.post(tap: .cghidEventTap)
     }
 }

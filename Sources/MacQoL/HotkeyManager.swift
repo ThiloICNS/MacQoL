@@ -15,7 +15,7 @@ final class HotkeyManager: ShortcutRegistry {
     var onAction: ((HotkeyAction) -> Void)?
 
     private var eventHandler: EventHandlerRef?
-    private var registered: [HotkeyAction: EventHotKeyRef] = [:]
+    private var registered: [HotkeyAction: (combo: KeyCombo, ref: EventHotKeyRef)] = [:]
     private var failed: Set<HotkeyAction> = []
     /// When each currently held shortcut went down (cleared on release).
     private var heldSince: [HotkeyAction: CFAbsoluteTime] = [:]
@@ -61,15 +61,11 @@ final class HotkeyManager: ShortcutRegistry {
 
     // MARK: - Registration
 
-    /// Re-registers exactly the shortcuts that should be live right now.
+    /// Re-registers exactly the shortcuts that should be live right now, keeping unchanged active
+    /// registrations intact so held keys (such as togglePause) still receive their release event.
     func refresh() {
-        for ref in registered.values {
-            UnregisterEventHotKey(ref)
-        }
-        registered.removeAll()
-
+        var desired: [HotkeyAction: KeyCombo] = [:]
         if suspendCount == 0 {
-            failed.removeAll()
             let suspended = FeatureGate.shared.isSuspended
             let trusted = AXIsProcessTrusted()
             for action in HotkeyAction.allCases {
@@ -79,15 +75,30 @@ final class HotkeyManager: ShortcutRegistry {
                       let combo = Settings.shared.shortcut(for: action) else {
                     continue
                 }
-                var ref: EventHotKeyRef?
-                let id = EventHotKeyID(signature: Self.signature, id: action.hotKeyID)
-                let status = RegisterEventHotKey(combo.keyCode, combo.carbonModifiers, id, GetApplicationEventTarget(), 0, &ref)
-                if status == noErr, let ref {
-                    registered[action] = ref
-                } else {
-                    failed.insert(action)
-                    NSLog("MacQoL: Couldn't register \(combo.displayString) for \(action.rawValue) (status \(status))")
-                }
+                desired[action] = combo
+            }
+        }
+
+        // Unregister any action no longer desired or whose key combo changed
+        for (action, current) in registered where desired[action] != current.combo {
+            UnregisterEventHotKey(current.ref)
+            registered.removeValue(forKey: action)
+            heldSince[action] = nil
+        }
+
+        failed.removeAll()
+        for (action, combo) in desired {
+            if registered[action] != nil {
+                continue
+            }
+            var ref: EventHotKeyRef?
+            let id = EventHotKeyID(signature: Self.signature, id: action.hotKeyID)
+            let status = RegisterEventHotKey(combo.keyCode, combo.carbonModifiers, id, GetApplicationEventTarget(), 0, &ref)
+            if status == noErr, let ref {
+                registered[action] = (combo, ref)
+            } else {
+                failed.insert(action)
+                NSLog("MacQoL: Couldn't register \(combo.displayString) for \(action.rawValue) (status \(status))")
             }
         }
         NotificationCenter.default.post(name: .macQoLHotkeysDidChange, object: nil)

@@ -2,24 +2,28 @@
 
 A tiny, native macOS menu-bar utility built in Swift with zero external dependencies.
 
-All shortcuts below are the defaults; you can change or clear any of them in **Settings → Shortcuts**.
+All shortcuts below are the defaults; you can change or clear any of them in **Settings → Shortcuts** (`⌘,` from the menu). Static feature toggles live cleanly in **Settings**, keeping the menu-bar dropdown focused on quick actions, layouts and live status.
 
 ## Features
 
-### Clipboard & Screen Tools
+### Clipboard, Scratchpad, Shelf & Screen Tools
 - **Clipboard History (`⌃⌥V`):** Instant searchable history of the last 80 copied texts, images and files, plus any you pin (automatically ignores passwords/concealed clipboard items).
   - Text keeps its formatting (RTF and HTML), so it pastes formatted; `⇧↵` pastes it as plain text.
-  - Copied files paste as files again (in Finder, say); `⇧↵` pastes their paths.
+  - Copied files paste as files again (in Finder, say); `⇧↵` pastes their paths. Files that were moved or deleted since are left out.
   - Pinned items (`⌘P`) stay at the top in the order you pinned them, never drop out of the history, and are kept by **Clear Clipboard History**. Delete one with `⌘⌫`.
-  - The newest 60 texts and file copies, and all pinned ones, are kept across restarts, in a file only your user account can read; images (pinned ones too) are kept until you quit. Text copies larger than 1 MB are skipped; for text over 100 KB, or formatting over 512 KB, only the plain text is kept.
+  - The newest 60 texts and file copies, and all pinned ones, are kept across restarts, in a file only your user account can read; images (pinned ones too) are kept until you quit. Text copies larger than 1 MB are skipped, and formatting larger than 512 KB is dropped (the text is kept).
   - `↵` Paste · `⇧↵` Paste as Plain Text · `⌘1`–`⌘9` Paste one of the first nine items · `⌘P` Pin / Unpin · `⌘⌫` Delete item · `⎋` Close
+- **Floating Scratchpad (`⌃⌥N`):** Persistent 3-page quick-note window (`⌘1`–`⌘3` switches notes, optional Always-on-Top pin, auto-saved privately under `chmod 0600`).
+- **Drop Shelf (`⌃⌥D` or shake mouse while dragging):** Temporary floating shelf (Dropover/Yoink-style) for parking files, browser images and text snippets across Spaces or apps, then dragging them out together.
 - **Extract Text or QR Code (`⇧⌘2`):** Select any area on screen (videos, slides, PDFs, images) to read it locally via Apple Vision and copy the result straight to the clipboard. QR codes (and Aztec, Data Matrix and PDF417 codes) are read too: a selection that is mostly a code copies its content, such as the link, and one with more text around it copies the text followed by the code's content.
 - **Pinned Screenshots (`⇧⌘6`):** Select any area on screen to float it always-on-top right where you captured it.
   - Drag to move · Scroll to zoom (`30%–350%`) · `⌥`+Scroll to adjust opacity · Double-click (or `×`) to close · Right-click to copy the image or extract its text or QR code.
-- **Color Picker (`⌃⌥P`):** Click anywhere on screen with the magnifier to copy that color as a hex code (`#RRGGBB`, sRGB). `⎋` cancels. Also in the menu as **Pick Color…**.
+- **Screen Ruler (`⇧⌘7`):** Hover inside any UI element or figure to measure automatic contrast-detected edges (`pt` & `px`), or drag a custom rectangle; click/release copies dimensions (`⌥`-click copies pixels).
+- **Color Picker (`⌃⌥P`):** Click anywhere on screen with the magnifier to copy that color as a hex code (`#RRGGBB`, sRGB). `⎋` cancels.
 - **Plain-Text Paste (`⇧⌘V`):** Strips formatting before pasting and restores the original rich clipboard afterwards, also when pressed several times in a row.
 
-### Window Management
+### Window Management & Workspace Layouts
+- **Workspace Window Layouts:** Save multi-app window arrangements proportionally (`Window Layouts ▸ Save Current Window Layout…` or **Settings → Layouts**) so they adapt seamlessly between laptop and external monitors. Assign optional global shortcuts to the first three slots.
 - **Double-Click Titlebar to Maximize / Restore:** Uses stable `CGWindowID` tracking to reliably toggle between maximized and original window size. A window snapped to a half, third or quarter is maximized too; double-clicking it again restores its size from before it was snapped.
 - **Drag-to-Edge Window Snapping:** Drag a window to the top edge (maximize), left/right edges (halves), or screen corners (quarters) with a translucent preview overlay.
 - **Unsnap Window on Drag:** Dragging a snapped/maximized window away automatically restores its previous size under the cursor (unless you've resized it by hand since).
@@ -33,22 +37,22 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
   - `⌃⌥↓` — Restore previous size (or center)
   - `⌃⌥C` — Center window
   - `⌃⌥⌘←` / `⌃⌥⌘→` — Move window to the display on the left / right
-  - Left / Right third and Left / Right two thirds have no default shortcut; assign one in **Settings → Shortcuts**.
+  - Left / Right third, Left / Right two thirds, and Saved Layouts 1–3 have no default shortcut; assign one in **Settings → Shortcuts**.
 
 ### Mouse & Keep Awake
 - **Mouse-Only Scroll Wheel Inversion:** Reverses vertical scrolling only for discrete mouse scroll wheels (`scrollWheelEventIsContinuous == 0`), leaving the Trackpad untouched.
-- **Smooth Mouse Scrolling:** 120Hz exponential-decay interpolation for notched mouse wheels (0% idle CPU).
+- **Smooth Mouse Scrolling:** 120Hz exponential-decay interpolation for notched mouse wheels (0% idle CPU, isolated event source so coasting never triggers accidental `⌘`-zoom).
 - **Mouse Side Buttons:** Mouse buttons 4 & 5 go Back and Forward in Safari and Finder: `⌘[`/`⌘]` where the keyboard layout has plain `[` `]` keys, otherwise `⌘←`/`⌘→` in Safari and `⌘Ö`/`⌘Ä` in Finder (German-style layouts such as "ABC – QWERTZ"). Other apps get the buttons unchanged: Chrome, Firefox and other browsers handle them themselves.
 - **Keep Awake:** Native `IOPMAssertion` to prevent display/system sleep (Indefinitely, 30m, 1h, 2h) with a coffee-cup menu bar indicator.
 
 ### Settings, Pause & Excluded Apps
-- **Settings window (`⌘,` in the menu):** every feature switch, plus customizable shortcuts. Click a shortcut field and press the new combination; `⌫` clears it, `⎋` cancels. Combinations already used by another action, or using only `⌥`/`⌥⇧` (which macOS needs for typing), are refused, and one that macOS won't register is flagged. If an update brings a new default that you've already given to another action, your choice is kept and the new action starts without a shortcut.
+- **Settings window (`⌘,` in the menu):** four tabs (**General**, **Layouts**, **Shortcuts**, **Excluded Apps**). Click a shortcut field and press the new combination; `⌫` clears it, `⎋` cancels. Combinations already used by another action, or using only `⌥`/`⌥⇧` (which macOS needs for typing), are refused, and one that macOS won't register is flagged.
 - **Pause MacQoL:** from the menu (or a shortcut you assign) switches off all shortcuts and the mouse and window features until you resume. Clipboard history and Keep Awake keep running. MacQoL always starts unpaused.
 - **Excluded apps:** while an excluded app is in front, MacQoL's shortcuts and mouse and window features are off, so the app gets your keys and clicks unchanged. Copies made in an excluded app also stay out of the clipboard history (this can be switched off). Add apps in **Settings → Excluded Apps**, or use **Disable in ‹App›** in the menu for the app in front.
 
 ## Permissions
 - **Accessibility:** needed for the mouse and window features and for shortcuts that act on other apps (pasting, moving windows); those shortcuts stay inactive until it's granted, so their keys reach your apps unchanged. MacQoL only watches mouse events; it never sees what you type, because shortcuts are registered as system hot keys.
-- **Screen Recording:** text and QR code extraction and pins capture the screen with macOS's `screencapture` tool. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
+- **Screen Recording:** text/QR code extraction, pins and the screen ruler capture the screen with macOS's `screencapture` tool. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
 
 ## Requirements
 - macOS 13 Ventura or later.

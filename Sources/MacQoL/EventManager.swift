@@ -15,6 +15,9 @@ final class EventManager {
     // Side button state
     private var swallowedSideButton: Int64?
 
+    /// Called on the main thread when the user shakes the mouse while dragging files/images/text.
+    var onDragShakeDetected: ((CGPoint) -> Void)?
+
     // Modifier-drag (⌃⌘ + Left/Right drag) state
     private enum ModifierDragMode {
         case move
@@ -24,26 +27,31 @@ final class EventManager {
     private var modDragWindow: AXUIElement?
     private var modDragInitialFrame: CGRect?
     private var modDragStartPoint: CGPoint = .zero
-    /// The press's modifiers, and whether the mouse has moved since: a press that never becomes a drag is
-    /// a plain ⌃⌘-click (Xcode's "jump to definition", say), which goes to the app on release
     private var modDragFlags: CGEventFlags = []
     private var modDragHasMoved = false
+    private var lastModDragApplyTime: CFAbsoluteTime = 0
 
     // Titlebar drag-to-snap state
     private var trackedWindow: AXUIElement?
     private var initialWindowFrame: CGRect?
+    /// True original frame preserved across an unsnap-then-resnap in a single drag
+    private var preservedPreSnapFrame: CGRect?
     /// The window server's ID and frame for the tracked window at mouse-down, to spot it moving
     private var trackedWindowID: CGWindowID?
     private var initialServerFrame: CGRect?
-    /// Checks made so far for whether the tracked window is moving (a fast flick can cover the
-    /// give-up distance in one or two)
     private var dragChecks = 0
-    /// The size an unsnap during this drag asked for, to make sure it took once the drag is over
     private var unsnapTargetSize: CGSize?
     private var mouseDownPoint: CGPoint = .zero
     private var isConfirmedWindowDrag = false
     private var activeSnap: (SnapZone, NSScreen)?
     private var lastDragCheckTime: CFAbsoluteTime = 0
+
+    // Shake-while-dragging-items (Drop Shelf) state
+    private var dragPasteboardBaselineCount: Int = 0
+    private var shakeAnchorX: CGFloat = 0
+    private var shakeDirection: Int = 0
+    private var shakeReversalTimes: [CFAbsoluteTime] = []
+    private var shakeTriggeredThisDrag = false
 
     var isRunning: Bool {
         eventTap != nil
@@ -53,6 +61,7 @@ final class EventManager {
     func start() -> Bool {
         guard eventTap == nil else { return true }
         guard AccessibilityHelper.isTrusted else { return false }
+        _ = AccessibilityHelper.systemWide // Ensure global 0.25s AX messaging timeout is set immediately
 
         // Mouse only: shortcuts are Carbon hot keys (HotkeyManager), so MacQoL never sees keystrokes
         let mask: CGEventMask =
@@ -272,17 +281,16 @@ final class EventManager {
         let pointDelta1 = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
         let fixedDelta1 = event.getDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1)
 
-        if smooth {
+        // Bypass smooth scrolling when Command/Control is held so zoom shortcuts stay crisp discrete ticks
+        let zoomMods = event.flags.intersection([.maskCommand, .maskControl])
+        if smooth && zoomMods.isEmpty && (delta1 != 0 || delta2 != 0) {
             let signedY = Double(invert ? -delta1 : delta1)
             let signedX = Double(delta2)
-            if signedY != 0 || signedX != 0 {
-                smoothScroller.enqueue(deltaY: signedY, deltaX: signedX, flags: event.flags)
-                return true
-            }
-            return false
+            smoothScroller.enqueue(deltaY: signedY, deltaX: signedX, flags: event.flags)
+            return true
         }
 
-        // Non-smooth inversion only
+        // Non-smooth inversion (also covers high-res delta1 == 0 ticks and ⌘-zoom)
         if invert && (delta1 != 0 || pointDelta1 != 0 || fixedDelta1 != 0) {
             event.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: -delta1)
             event.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: -pointDelta1)
@@ -331,12 +339,14 @@ final class EventManager {
             return false
         }
 
+        AccessibilityHelper.clearPendingSettleCheck(for: window)
         modDragMode = mode
         modDragWindow = window
         modDragInitialFrame = winFrame
         modDragStartPoint = loc
         modDragFlags = flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift])
         modDragHasMoved = false
+        lastModDragApplyTime = 0
         return true
     }
 
@@ -374,6 +384,9 @@ final class EventManager {
         }
         let loc = event.location
         guard modifierDragHasStarted(at: loc) else { return true }
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastModDragApplyTime >= 0.012 else { return true }
+        lastModDragApplyTime = now
         let newW = max(220, initial.width + (loc.x - modDragStartPoint.x))
         let newH = max(140, initial.height + (loc.y - modDragStartPoint.y))
         AccessibilityHelper.setSize(CGSize(width: newW, height: newH), of: window)
@@ -397,11 +410,15 @@ final class EventManager {
             ScreenToolsManager.shared.recordCaptureMouseDown(quartzPoint: loc)
             return false
         }
+        if ColorPicker.isPicking || ScreenRulerOverlay.shared.isMeasuring {
+            return false
+        }
 
         let clickCount = event.getIntegerValueField(.mouseEventClickState)
 
         resetDragState()
         resetModifierDragState()
+        resetShakeState(at: loc)
 
         // Paused, or an excluded app is in front: leave clicks alone (gestures already
         // in progress still finish through the dragged/up handlers)
@@ -456,6 +473,9 @@ final class EventManager {
            let initial = modDragInitialFrame {
             let loc = event.location
             guard modifierDragHasStarted(at: loc) else { return true }
+            let now = CFAbsoluteTimeGetCurrent()
+            guard now - lastModDragApplyTime >= 0.011 else { return true }
+            lastModDragApplyTime = now
             let newOrigin = CGPoint(
                 x: initial.origin.x + (loc.x - modDragStartPoint.x),
                 y: initial.origin.y + (loc.y - modDragStartPoint.y)
@@ -464,12 +484,17 @@ final class EventManager {
             return true
         }
 
+        let loc = event.location
+
+        // Detect mouse shake while dragging files/images/URLs/text (for Drop Shelf)
+        if !isConfirmedWindowDrag {
+            checkItemDragShake(at: loc)
+        }
+
         guard let window = trackedWindow,
               let initialFrame = initialWindowFrame else {
             return false
         }
-
-        let loc = event.location
 
         if !isConfirmedWindowDrag {
             let mouseDist = hypot(loc.x - mouseDownPoint.x, loc.y - mouseDownPoint.y)
@@ -507,12 +532,14 @@ final class EventManager {
 
                 // Unsnap back to original size when dragging a snapped/maximized window away
                 if Settings.shared.unsnapOnDrag {
+                    let priorSaved = AccessibilityHelper.savedFrame(for: window)
                     if let restored = AccessibilityHelper.unsnapForDrag(
                         window: window,
                         initialFrame: initialFrame,
                         mouseDownPoint: mouseDownPoint,
                         currentCursor: loc
                     ) {
+                        preservedPreSnapFrame = priorSaved
                         initialWindowFrame = restored
                         unsnapTargetSize = restored.size
                     }
@@ -555,7 +582,7 @@ final class EventManager {
         guard isConfirmedWindowDrag, let window = trackedWindow else { return }
 
         if Settings.shared.dragToSnap, let (zone, screen) = activeSnap {
-            let origFrame = initialWindowFrame
+            let origFrame = preservedPreSnapFrame ?? initialWindowFrame
             DispatchQueue.main.async { [weak self] in
                 self?.previewOverlay.hide()
                 AccessibilityHelper.snap(window: window, to: zone, on: screen, originalFrame: origFrame)
@@ -571,6 +598,7 @@ final class EventManager {
     private func resetDragState() {
         trackedWindow = nil
         initialWindowFrame = nil
+        preservedPreSnapFrame = nil
         trackedWindowID = nil
         initialServerFrame = nil
         dragChecks = 0
@@ -582,5 +610,47 @@ final class EventManager {
                 self?.previewOverlay.hide()
             }
         }
+    }
+
+    // MARK: - 5. Shake-while-dragging-items detection (Drop Shelf)
+
+    private func resetShakeState(at loc: CGPoint) {
+        shakeAnchorX = loc.x
+        shakeDirection = 0
+        shakeReversalTimes.removeAll(keepingCapacity: true)
+        shakeTriggeredThisDrag = false
+        // One pasteboard read per click (only when the feature is on), none per drag event
+        dragPasteboardBaselineCount = Settings.shared.dropShelfShake ? NSPasteboard(name: .drag).changeCount : 0
+    }
+
+    private func checkItemDragShake(at loc: CGPoint) {
+        guard !shakeTriggeredThisDrag,
+              Settings.shared.dropShelfShake,
+              !FeatureGate.shared.isSuspended else {
+            return
+        }
+
+        let dx = loc.x - shakeAnchorX
+        let minAmplitude: CGFloat = 24
+        guard abs(dx) >= minAmplitude else { return }
+
+        let dir = dx > 0 ? 1 : -1
+        let now = CFAbsoluteTimeGetCurrent()
+        if shakeDirection != 0 && dir != shakeDirection {
+            shakeReversalTimes.append(now)
+            shakeReversalTimes.removeAll { now - $0 > 0.6 }
+            if shakeReversalTimes.count >= 3 {
+                // Done with this drag either way: only a real drag-and-drop session (files, images, text)
+                // puts something on the drag pasteboard; a text selection or window drag doesn't
+                shakeTriggeredThisDrag = true
+                if NSPasteboard(name: .drag).changeCount != dragPasteboardBaselineCount {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.onDragShakeDetected?(loc)
+                    }
+                }
+            }
+        }
+        shakeDirection = dir
+        shakeAnchorX = loc.x
     }
 }
