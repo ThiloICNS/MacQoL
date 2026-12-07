@@ -232,14 +232,15 @@ final class ClipboardManager {
     /// Puts `entry` on the pasteboard: text with its formatting, the files, or the image. `plainTextOnly`
     /// puts only its plain text there. Returns false if there's nothing to paste.
     @discardableResult
-    func copyEntryToPasteboard(_ entry: ClipboardEntry, plainTextOnly: Bool) -> Bool {
+    func copyEntryToPasteboard(_ entry: ClipboardEntry, plainTextOnly: Bool, onlyFiles: [String]? = nil) -> Bool {
         let pb = pasteboard
 
         switch entry.kind {
         case .files where !plainTextOnly:
-            // Not checked on disk first, as a precaution: in Desktop, Documents and Downloads even a look may
-            // need that folder's permission, and the app that gets the paste reports missing files itself
-            let paths = entry.filePaths ?? []
+            // `onlyFiles`: the ones the history panel could open. macOS lets the app that gets the paste open a
+            // file only if MacQoL may open it too, so the panel checks first (that may need the user's
+            // permission for Desktop, Documents or Downloads, and shouldn't happen on this thread).
+            let paths = onlyFiles ?? entry.filePaths ?? []
             guard !paths.isEmpty else { return false }
             pb.clearContents()
             let written = pb.writeObjects(paths.map { NSURL(fileURLWithPath: $0, isDirectory: $0.hasSuffix("/")) })

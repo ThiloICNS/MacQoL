@@ -146,6 +146,9 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
         tableView.delegate = self
         tableView.target = self
         tableView.doubleAction = #selector(handleDoubleClick)
+        // A click selects a row but leaves the keyboard with the search field, which handles ↵, ⇧↵, the
+        // arrow keys and typing. Were the list to take focus, ↵ would only beep.
+        tableView.refusesFirstResponder = true
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("ClipCol"))
         col.width = rect.width - 24
@@ -227,13 +230,53 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
         let targetApp = previousApp
         close()
 
-        guard manager.copyEntryToPasteboard(entry, plainTextOnly: plainTextOnly) else {
-            HUDToast.show(entry.kind == .files && !plainTextOnly ? "Couldn't put those files on the clipboard" : "Nothing to paste")
+        if entry.kind == .files && !plainTextOnly {
+            pasteFiles(entry, into: targetApp)
             return
         }
-        if entry.kind == .files {
-            Log.clipboard.notice("History paste of files into \(targetApp?.bundleIdentifier ?? "no app", privacy: .public) (\(plainTextOnly ? "as paths" : "as files", privacy: .public)); ⌘V follows")
+        guard manager.copyEntryToPasteboard(entry, plainTextOnly: plainTextOnly) else {
+            HUDToast.show("Nothing to paste")
+            return
         }
+        sendPaste(to: targetApp, plainTextOnly: plainTextOnly)
+    }
+
+    /// The app that gets the paste can only open files MacQoL may open itself. In Desktop, Documents and
+    /// Downloads that takes the user's permission, which macOS asks for the first time MacQoL opens a file
+    /// there; the question waits for an answer, so the files are opened off the main thread. Files that
+    /// can't be opened (moved, deleted, or permission refused) are left out.
+    private func pasteFiles(_ entry: ClipboardEntry, into targetApp: NSRunningApplication?) {
+        let paths = entry.filePaths ?? []
+        let started = CFAbsoluteTimeGetCurrent()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let openable = paths.filter(Self.canOpen)
+            let waited = CFAbsoluteTimeGetCurrent() - started
+            DispatchQueue.main.async {
+                guard let self else { return }
+                Log.clipboard.notice("History paste: \(openable.count) of \(paths.count) file(s) could be opened, checked in \(Int(waited * 1000)) ms")
+                guard !openable.isEmpty,
+                      self.manager.copyEntryToPasteboard(entry, plainTextOnly: false, onlyFiles: openable) else {
+                    HUDToast.show("Can't open those files. Moved or deleted? Or allow MacQoL under Privacy & Security → Files & Folders")
+                    return
+                }
+                // A permission question was answered meanwhile: focus may be anywhere by now, so don't paste blindly
+                guard waited < 0.4 else {
+                    HUDToast.show("✓ Copied — press ⌘V to paste")
+                    return
+                }
+                self.sendPaste(to: targetApp, plainTextOnly: false)
+            }
+        }
+    }
+
+    private static func canOpen(_ path: String) -> Bool {
+        let fd = Darwin.open(path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        Darwin.close(fd)
+        return true
+    }
+
+    private func sendPaste(to targetApp: NSRunningApplication?, plainTextOnly: Bool) {
         targetApp?.activate()
 
         guard AccessibilityHelper.isTrusted else {

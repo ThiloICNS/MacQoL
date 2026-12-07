@@ -9,7 +9,7 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 ### Clipboard, Scratchpad, Shelf & Screen Tools
 - **Clipboard History (`⌃⌥V`):** Instant searchable history of the last 80 copied texts, images and files, plus any you pin (automatically ignores passwords/concealed clipboard items).
   - Text keeps its formatting (RTF and HTML), so it pastes formatted; `⇧↵` pastes it as plain text.
-  - Copied files paste as files again (in Finder, say); `⇧↵` pastes their paths. Files that were moved or deleted since are left out.
+  - Copied files paste as files again (in Finder, say); `⇧↵` pastes their paths. Files that were moved or deleted since are left out. The first time you paste files from Desktop, Documents or Downloads, macOS asks whether MacQoL may access that folder (see Permissions); that time the files are only copied, so press `⌘V` yourself.
   - Pinned items (`⌘P`) stay at the top in the order you pinned them, never drop out of the history, and are kept by **Clear Clipboard History**. Delete one with `⌘⌫`.
   - The newest 60 texts and file copies, and all pinned ones, are kept across restarts, in a file only your user account can read; images (pinned ones too) are kept until you quit. Text copies larger than 1 MB are skipped, and formatting larger than 512 KB is dropped (the text is kept).
   - `↵` Paste · `⇧↵` Paste as Plain Text · `⌘1`–`⌘9` Paste one of the first nine items · `⌘P` Pin / Unpin · `⌘⌫` Delete item · `⎋` Close
@@ -53,6 +53,7 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 ## Permissions
 - **Accessibility:** needed for the mouse and window features and for shortcuts that act on other apps (pasting, moving windows); those shortcuts stay inactive until it's granted, so their keys reach your apps unchanged. MacQoL only watches mouse events; it never sees what you type, because shortcuts are registered as system hot keys.
 - **Screen Recording:** text/QR code extraction, pins and the screen ruler capture the screen with macOS's `screencapture` tool. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
+- **Files & Folders (Desktop, Documents, Downloads):** pasting copied files from the clipboard history. The app you paste into can only open them if MacQoL may open them too, so macOS asks once per folder. If you refused, allow MacQoL under **Privacy & Security → Files & Folders**.
 
 ## Requirements
 - macOS 13 Ventura or later.
