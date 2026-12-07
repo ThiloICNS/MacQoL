@@ -466,6 +466,14 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         currentUndoManager
     }
 
+    /// The user moved on (another app, or another window): forget which app to hand focus back to. As a
+    /// non-activating panel, the Scratchpad can have focus while MacQoL itself never becomes active, so
+    /// MacQoL losing focus isn't a signal it can rely on; without this, clicking × much later pulled that
+    /// long-gone app back to the front.
+    func windowDidResignKey(_ notification: Notification) {
+        appToReactivate = nil
+    }
+
     func windowWillClose(_ notification: Notification) {
         hide()
     }

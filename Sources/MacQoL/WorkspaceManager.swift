@@ -235,14 +235,21 @@ final class WorkspaceManager {
         guard !screens.isEmpty else { return }
 
         let runningApps = NSWorkspace.shared.runningApplications
-        var running: [(pid: pid_t, targets: [WindowTarget])] = []
+        var running: [(pid: pid_t, name: String, targets: [WindowTarget])] = []
+        var unhidden: [(pid: pid_t, targets: [WindowTarget])] = []
         var toLaunch: [(url: URL, targets: [WindowTarget])] = []
         for (bundleID, placements) in Dictionary(grouping: snapshot.placements, by: \.bundleID) {
             let targets = placements.map {
                 WindowTarget(title: $0.windowTitle, frame: Self.targetFrame(for: $0, screens: screens))
             }
             if let app = runningApps.first(where: { $0.bundleIdentifier == bundleID && !$0.isTerminated }) {
-                running.append((app.processIdentifier, targets))
+                if app.isHidden {
+                    // Hidden with ⌘H: shown again, and its windows placed once they can be read
+                    app.unhide()
+                    unhidden.append((app.processIdentifier, targets))
+                } else {
+                    running.append((app.processIdentifier, app.localizedName ?? bundleID, targets))
+                }
             } else if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
                 toLaunch.append((appURL, targets))
             }
@@ -272,13 +279,31 @@ final class WorkspaceManager {
             }
         }
 
+        for app in unhidden {
+            group.enter()
+            placeWhenWindowsAppear(app.targets, pid: app.pid, attemptsLeft: Self.launchAttempts) {
+                group.leave()
+            }
+        }
+
         group.enter()
         let name = snapshot.name
         let opening = toLaunch.count
+        let showing = unhidden.count
         axQueue.async {
-            let moved = running.reduce(0) { $0 + Self.place($1.targets, inAppWithPID: $1.pid) }
+            var moved = 0
+            var withoutWindows: [String] = []
+            for app in running {
+                if let placed = Self.place(app.targets, inAppWithPID: app.pid) {
+                    moved += placed
+                } else {
+                    // Running without any window (closed, not quit): nothing is opened for it
+                    withoutWindows.append(app.name)
+                }
+            }
             DispatchQueue.main.async {
-                HUDToast.show(Self.appliedMessage(name: name, moved: moved, opening: opening))
+                HUDToast.show(Self.appliedMessage(name: name, moved: moved, opening: opening, showing: showing,
+                                                  withoutWindows: withoutWindows))
                 group.leave()
             }
         }
@@ -297,12 +322,19 @@ final class WorkspaceManager {
         isApplying = false
     }
 
-    private static func appliedMessage(name: String, moved: Int, opening: Int) -> String {
+    static func appliedMessage(name: String, moved: Int, opening: Int, showing: Int = 0, withoutWindows: [String] = []) -> String {
         var detail = moved == 1 ? "1 window" : "\(moved) windows"
         if opening > 0 {
             detail += opening == 1 ? ", opening 1 app" : ", opening \(opening) apps"
         }
-        return "✓ Applied “\(name)” (\(detail))"
+        if showing > 0 {
+            detail += showing == 1 ? ", showing 1 hidden app" : ", showing \(showing) hidden apps"
+        }
+        var message = "✓ Applied “\(name)” (\(detail))"
+        if !withoutWindows.isEmpty {
+            message += ". No open window in \(withoutWindows.joined(separator: ", "))"
+        }
+        return message
     }
 
     /// For an app the layout opened: looks for its windows every `launchRetryInterval`, and places them once
@@ -327,10 +359,12 @@ final class WorkspaceManager {
         }
     }
 
-    /// Background queue: places `targets` on the windows of the app `pid`. Returns how many were placed.
-    private static func place(_ targets: [WindowTarget], inAppWithPID pid: pid_t) -> Int {
+    /// Background queue: places `targets` on the windows of the app `pid`. Returns how many were placed, or nil
+    /// if the app has no window to place.
+    private static func place(_ targets: [WindowTarget], inAppWithPID pid: pid_t) -> Int? {
         do {
-            return place(targets, on: try movableWindows(ofPID: pid))
+            let windows = try movableWindows(ofPID: pid)
+            return windows.isEmpty ? nil : place(targets, on: windows)
         } catch {
             Log.windows.notice("Applying a layout: skipped \(appName(pid), privacy: .public), it didn't answer in time")
             return 0
@@ -427,12 +461,18 @@ final class WorkspaceManager {
     /// left (the last display, if fewer are connected), in Quartz coordinates.
     private static func targetFrame(for placement: SavedWindowPlacement, screens: [ScreenGeometry]) -> CGRect {
         let vis = screens[min(max(0, placement.displayIndex), screens.count - 1)].visible
-        return CGRect(
-            x: round(vis.minX + placement.relX * vis.width),
-            y: round(vis.minY + placement.relY * vis.height),
-            width: max(220, round(placement.relW * vis.width)),
-            height: max(140, round(placement.relH * vis.height))
-        )
+        return frame(relX: placement.relX, relY: placement.relY, relW: placement.relW, relH: placement.relH, in: vis)
+    }
+
+    /// A saved placement's frame on a display's visible frame (Quartz coordinates). Windows get at least
+    /// 220×140 pt, and are then kept inside the display: a narrow window saved at the right or bottom edge
+    /// of a large monitor, grown to that minimum on a laptop, would otherwise stick out past the edge.
+    static func frame(relX: CGFloat, relY: CGFloat, relW: CGFloat, relH: CGFloat, in vis: CGRect) -> CGRect {
+        let width = min(vis.width, max(220, round(relW * vis.width)))
+        let height = min(vis.height, max(140, round(relH * vis.height)))
+        let x = min(max(vis.minX, round(vis.minX + relX * vis.width)), vis.maxX - width)
+        let y = min(max(vis.minY, round(vis.minY + relY * vis.height)), vis.maxY - height)
+        return CGRect(x: x, y: y, width: width, height: height)
     }
 
     /// The display holding the rect's center, or else the nearest one.

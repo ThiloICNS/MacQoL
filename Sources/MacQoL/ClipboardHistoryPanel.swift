@@ -251,24 +251,44 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
         let paths = entry.filePaths ?? []
         let started = CFAbsoluteTimeGetCurrent()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let openable = paths.filter(Self.canOpen)
+            let access = paths.map { ($0, Self.access(toFileAt: $0)) }
+            let usable = access.filter { $0.1 != .unavailable }.map(\.0)
+            let cloudOnly = access.filter { $0.1 == .cloudOnly }.count
             let waited = CFAbsoluteTimeGetCurrent() - started
             DispatchQueue.main.async {
                 guard let self else { return }
-                Log.clipboard.notice("History paste: \(openable.count) of \(paths.count) file(s) could be opened, checked in \(Int(waited * 1000)) ms")
-                guard !openable.isEmpty,
-                      self.manager.copyEntryToPasteboard(entry, plainTextOnly: false, onlyFiles: openable) else {
+                Log.clipboard.notice("History paste: \(usable.count - cloudOnly) of \(paths.count) file(s) could be opened, \(cloudOnly) cloud-only (not opened), checked in \(Int(waited * 1000)) ms")
+                guard !usable.isEmpty,
+                      self.manager.copyEntryToPasteboard(entry, plainTextOnly: false, onlyFiles: usable) else {
                     HUDToast.show("Can't open those files. Moved or deleted? Or allow MacQoL under Privacy & Security → Files & Folders")
                     return
                 }
-                // A permission question was answered meanwhile: focus may be anywhere by now, so don't paste blindly
-                guard waited < 0.4 else {
+                // After a permission question focus may be anywhere by now; and cloud-only files weren't opened,
+                // so MacQoL's own paste may not reach them (pressing ⌘V does): don't paste blindly
+                guard waited < 0.4, cloudOnly == 0 else {
                     HUDToast.show("✓ Copied — press ⌘V to paste")
                     return
                 }
                 self.sendPaste(to: targetApp, plainTextOnly: false)
             }
         }
+    }
+
+    enum FileAccess: Equatable {
+        case openable
+        /// Kept only in the cloud (iCloud Drive with "Optimize Mac Storage", OneDrive, Google Drive): not opened.
+        case cloudOnly
+        case unavailable
+    }
+
+    /// Whether MacQoL may hand the file over. Its flags are read first, which doesn't open it: opening a file
+    /// that's only in the cloud may make macOS download all of it before the paste can go on.
+    static func access(toFileAt path: String) -> FileAccess {
+        var info = stat()
+        if lstat(path, &info) == 0, info.st_flags & UInt32(SF_DATALESS) != 0 {
+            return .cloudOnly
+        }
+        return canOpen(path) ? .openable : .unavailable
     }
 
     private static func canOpen(_ path: String) -> Bool {

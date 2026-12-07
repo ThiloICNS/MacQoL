@@ -447,11 +447,21 @@ final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
         // 3. Text / URL snippet: the shelf shows its first words, but the file is named neutrally, since the
         //    name goes wherever the file is dragged (and dropped text may be a token or a password)
-        if let text = pb.string(forType: .string), let label = Self.snippetLabel(for: text) {
+        if let text = Self.droppedText(on: pb), let label = Self.snippetLabel(for: text) {
             save(.text(text), displayName: label, fileName: Self.snippetDiskName(at: Date()))
             return true
         }
         return false
+    }
+
+    /// The text a drop carries: its plain text, or else the address of the links dropped (some apps drag a
+    /// link as a URL alone, and the shelf, which accepts URLs, must not then turn it down).
+    static func droppedText(on pb: NSPasteboard) -> String? {
+        if let text = pb.string(forType: .string), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return text
+        }
+        let links = (pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] ?? []).filter { !$0.isFileURL }
+        return links.isEmpty ? nil : links.map(\.absoluteString).joined(separator: "\n")
     }
 
     /// The name a dropped text's file gets on disk, e.g. "Text Snippet 2026-12-07 at 09.41.12.txt": the
