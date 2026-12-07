@@ -27,6 +27,8 @@ final class EventManager {
     private var modDragWindow: AXUIElement?
     private var modDragInitialFrame: CGRect?
     private var modDragStartPoint: CGPoint = .zero
+    /// The press's modifiers, and whether the mouse has moved since: a press that never becomes a drag is
+    /// a plain ⌃⌘-click (Xcode's "jump to definition", say), which goes to the app on release
     private var modDragFlags: CGEventFlags = []
     private var modDragHasMoved = false
     private var lastModDragApplyTime: CFAbsoluteTime = 0
@@ -41,7 +43,10 @@ final class EventManager {
     /// The window server's ID and frame for the tracked window at mouse-down, to spot it moving
     private var trackedWindowID: CGWindowID?
     private var initialServerFrame: CGRect?
+    /// Checks made so far for whether the tracked window is moving (a fast flick can cover the
+    /// give-up distance in one or two)
     private var dragChecks = 0
+    /// The size an unsnap during this drag asked for, to make sure it took once the drag is over
     private var unsnapTargetSize: CGSize?
     private var mouseDownPoint: CGPoint = .zero
     private var isConfirmedWindowDrag = false
@@ -433,9 +438,12 @@ final class EventManager {
 
         if ScreenToolsManager.shared.isCapturing {
             ScreenToolsManager.shared.recordCaptureMouseDown(quartzPoint: loc)
+            // Selecting an area isn't dragging items: no Drop Shelf for this drag, whatever came before
+            shakeTriggeredThisDrag = true
             return false
         }
         if ColorPicker.isPicking || ScreenRulerOverlay.shared.isMeasuring {
+            shakeTriggeredThisDrag = true
             return false
         }
 
@@ -640,7 +648,11 @@ final class EventManager {
     private func checkItemDragShake(at loc: CGPoint) {
         guard !shakeTriggeredThisDrag,
               Settings.shared.dropShelfShake,
-              !FeatureGate.shared.isSuspended else {
+              !FeatureGate.shared.isSuspended,
+              // A capture, the color picker or the ruler that started mid-drag: not an item drag either
+              !ScreenToolsManager.shared.isCapturing,
+              !ColorPicker.isPicking,
+              !ScreenRulerOverlay.shared.isMeasuring else {
             return
         }
 

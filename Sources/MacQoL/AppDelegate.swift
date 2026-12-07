@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         ClipboardHistoryPanel.shared.onPasteRequested = { _ in
+            // ⇧↵ ("paste as plain text") is often still held at this point
             SyntheticKeys.pasteAfterModifiersRelease()
         }
         eventManager.onDragShakeDetected = { quartzPt in
@@ -64,6 +65,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         center.addObserver(self, selector: #selector(stateDidChange), name: FeatureGate.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(stateDidChange), name: WorkspaceManager.didChangeNotification, object: nil)
 
+        // Shortcuts don't need Accessibility permission; the mouse features do (event tap)
         HotkeyManager.shared.start()
         startOrPollPermissions()
     }
@@ -83,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func perform(_ action: HotkeyAction) {
         if action.isWindowAction {
+            // Tells a shortcut that never arrived apart from one that found no window to act on
             let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "no app"
             Log.windows.notice("Window shortcut \(action.rawValue, privacy: .public) pressed, \(front, privacy: .public) in front")
         }
@@ -146,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .applyWorkspace3:
             WorkspaceManager.shared.apply(at: 2)
         case .togglePause:
+            // Pausing changes which hot keys are registered; don't do that inside this hot key's own Carbon callback
             DispatchQueue.main.async { [weak self] in
                 self?.togglePause()
             }
@@ -172,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        // Clipboard, Notes & Shelf
+        // Clipboard, Notes & Shelf (refreshMenuState adds the current shortcuts to the titles)
         openClipHistoryItem = makeItem("Clipboard History…", action: #selector(openClipboardHistory))
         openScratchpadItem = makeItem("Scratchpad…", action: #selector(openScratchpad))
         openDropShelfItem = makeItem("Drop Shelf…", action: #selector(openDropShelf))
@@ -239,6 +243,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    /// `base` with `action`'s current shortcut appended, e.g. "Clipboard History… (⌃⌥V)".
+    /// Shown as text on purpose: as a live key equivalent, pressing the shortcut while this menu is open
+    /// could fire both the menu item and the global shortcut (and toggle Pause twice).
     private func title(_ base: String, showing action: HotkeyAction) -> String {
         guard action.isFeatureEnabled, let combo = Settings.shared.shortcut(for: action) else {
             return base
@@ -309,6 +316,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         pauseItem.title = title(paused ? "Resume MacQoL" : "Pause MacQoL", showing: .togglePause)
 
+        // "Disable in <App>" for whichever app is in front (opening this menu doesn't change that)
         if let app = NSWorkspace.shared.frontmostApplication,
            let bundleID = app.bundleIdentifier,
            bundleID != Bundle.main.bundleIdentifier {
@@ -351,6 +359,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Permissions
 
+    /// Shortcuts that act on other apps are only registered once Accessibility is granted (see
+    /// `HotkeyAction.needsAccessibility`), so registration is refreshed when the permission arrives.
     private func startOrPollPermissions() {
         if AccessibilityHelper.isTrusted && eventManager.start() {
             permissionTimer?.invalidate()
@@ -388,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openSettings() {
+        // Once the status menu has fully closed, so its dismissal can't push the new window back
         DispatchQueue.main.async {
             SettingsWindowController.shared.show(registry: HotkeyManager.shared)
         }

@@ -46,6 +46,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         installResignObserverIfNeeded()
 
+        // The system may hold back an accessory app's activation (then the window opened behind other
+        // apps' windows and took a second click): ask for it, and bring the window up regardless.
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         window.orderFrontRegardless()
@@ -67,6 +69,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     static func makeWindow(registry: ShortcutRegistry) -> (window: NSWindow, model: SettingsModel) {
         let model = SettingsModel(registry: registry)
         let hosting = NSHostingController(rootView: SettingsView(model: model))
+        // The window only takes the content's minimum size; its height is left to the screen and the user
         hosting.sizingOptions = [.minSize]
         let window = SettingsWindow(contentViewController: hosting)
         window.title = "MacQoL Settings"
@@ -100,6 +103,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 }
 
+/// Closes with ⌘W. MacQoL's hidden main menu has a Close item too; handling it here keeps Settings
+/// closable by keyboard whatever that menu holds.
 private final class SettingsWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if super.performKeyEquivalent(with: event) {
@@ -116,6 +121,8 @@ private final class SettingsWindow: NSWindow {
 
 // MARK: - Model
 
+/// Bridges `Settings`, `FeatureGate` and the shortcut registry to SwiftUI. Re-renders on every change,
+/// whether it came from this window or from the menu bar menu.
 final class SettingsModel: ObservableObject {
     struct AppInfo: Identifiable {
         let id: String // bundle identifier
@@ -136,12 +143,16 @@ final class SettingsModel: ObservableObject {
     }
 
     let registry: ShortcutRegistry
+    /// For attaching the app chooser as a sheet.
     weak var hostWindow: NSWindow?
 
+    // View state lives here rather than in SwiftUI `@State`: with the macOS 27 SDK `@State` is a macro,
+    // and the Command Line Tools don't ship the SwiftUI macro plugin.
     @Published var selectedTab: Tab
     @Published var excludedSelection = Set<String>()
     @Published var newLayoutName: String = ""
 
+    /// Why the shortcut the user just tried to assign was refused, shown under that action's row.
     @Published private var rejection: (action: HotkeyAction, message: String)?
     private var observers: [NSObjectProtocol] = []
 
@@ -197,9 +208,11 @@ final class SettingsModel: ObservableObject {
         Settings.shared.shortcut(for: action)
     }
 
+    /// Why `combo` can't be assigned to `action`, or nil if it can.
     func rejectionReason(for combo: KeyCombo, action: HotkeyAction) -> String? {
         let modifiers = combo.modifierFlags
         if !combo.isFunctionKey && (modifiers == .option || modifiers == [.option, .shift]) {
+            // On Mac layouts these type characters (⌥L is "@" on German) and move by word in text
             return "Add ⌘ or ⌃: ⌥ and ⌥⇧ alone are needed for typing and text editing"
         }
         if let other = HotkeyAction.allCases.first(where: { $0 != action && Settings.shared.shortcut(for: $0) == combo }) {
@@ -223,11 +236,13 @@ final class SettingsModel: ObservableObject {
         Settings.shared.resetAllShortcuts()
     }
 
+    /// Global shortcuts are released while a field records, so the field receives the keys.
     func recordingChanged(_ isRecording: Bool) {
         if isRecording {
             rejection = nil
             registry.suspend()
         } else {
+            // Deferred: recording can end while SwiftUI is removing the field (switching tabs)
             DispatchQueue.main.async { [registry] in
                 registry.resume()
             }
@@ -273,6 +288,7 @@ final class SettingsModel: ObservableObject {
         Settings.shared.excludedBundleIDs.map(Self.appInfo(for:))
     }
 
+    /// Regular apps that are running and not excluded yet, for the Add menu.
     var runningAppsToAdd: [AppInfo] {
         let excluded = Set(Settings.shared.excludedBundleIDs)
         var seen = Set<String>()
@@ -315,6 +331,7 @@ final class SettingsModel: ObservableObject {
             self?.addExcluded(panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier })
         }
         if let window = hostWindow {
+            // Attached to the Settings window rather than floating free
             panel.beginSheetModal(for: window, completionHandler: finish)
         } else {
             finish(panel.runModal())
@@ -376,20 +393,8 @@ private struct GeneralSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("Windows") {
-                Toggle("Double-click title bar to maximize / restore", isOn: model.binding(\.doubleClickMaximize))
-                Toggle("Drag to screen edges and corners to snap", isOn: model.binding(\.dragToSnap))
-                Toggle("Restore size when dragging a snapped window away", isOn: model.binding(\.unsnapOnDrag))
-                Toggle("⌃⌘ + drag to move, ⌃⌘ + right-drag to resize", isOn: model.binding(\.modifierDrag))
-                Toggle("Window snapping shortcuts", isOn: model.binding(\.snapShortcuts))
-                Toggle("Repeat Left/Right Half to cycle ½ → ⅔ → ⅓", isOn: model.binding(\.cycleSnapSizes))
-            }
-            Section("Mouse & Dragging") {
-                Toggle("Invert scroll wheel (trackpad unaffected)", isOn: model.binding(\.invertMouseScroll))
-                Toggle("Smooth scrolling for mouse wheels", isOn: model.binding(\.smoothMouseScroll))
-                Toggle("Side buttons go back / forward", isOn: model.binding(\.mouseSideButtons))
-                Toggle("Shake mouse while dragging files/images to summon Drop Shelf", isOn: model.binding(\.dropShelfShake))
-            }
+            // Second, so Clear Clipboard History is in view without scrolling: the whole tab needs about
+            // 950 pt, more than a laptop screen shows
             Section("Clipboard, Notes & Screen") {
                 Toggle("Record clipboard history", isOn: model.binding(\.clipboardHistory))
                 Toggle("Plain-text paste shortcut", isOn: model.binding(\.plainTextPaste))
@@ -404,6 +409,20 @@ private struct GeneralSettingsView: View {
                         model.clearClipboardHistory()
                     }
                 }
+            }
+            Section("Windows") {
+                Toggle("Double-click title bar to maximize / restore", isOn: model.binding(\.doubleClickMaximize))
+                Toggle("Drag to screen edges and corners to snap", isOn: model.binding(\.dragToSnap))
+                Toggle("Restore size when dragging a snapped window away", isOn: model.binding(\.unsnapOnDrag))
+                Toggle("⌃⌘ + drag to move, ⌃⌘ + right-drag to resize", isOn: model.binding(\.modifierDrag))
+                Toggle("Window snapping shortcuts", isOn: model.binding(\.snapShortcuts))
+                Toggle("Repeat Left/Right Half to cycle ½ → ⅔ → ⅓", isOn: model.binding(\.cycleSnapSizes))
+            }
+            Section("Mouse & Dragging") {
+                Toggle("Invert scroll wheel (trackpad unaffected)", isOn: model.binding(\.invertMouseScroll))
+                Toggle("Smooth scrolling for mouse wheels", isOn: model.binding(\.smoothMouseScroll))
+                Toggle("Side buttons go back / forward", isOn: model.binding(\.mouseSideButtons))
+                Toggle("Shake mouse while dragging files/images to summon Drop Shelf", isOn: model.binding(\.dropShelfShake))
             }
         }
         .formStyle(.grouped)
@@ -520,6 +539,8 @@ private struct ShortcutRow: View {
                 onRecordingChange: { model.recordingChanged($0) }
             )
             .frame(width: 150, height: 24)
+            // Form rows align label and content on their text baselines, and SwiftUI doesn't read
+            // one from the AppKit field: place it at the field's text (about 16 pt down in 24 pt).
             .alignmentGuide(.firstTextBaseline) { _ in 16 }
             .alignmentGuide(.lastTextBaseline) { _ in 16 }
         } label: {

@@ -13,6 +13,14 @@ struct SavedWindowPlacement: Codable {
     let relH: CGFloat
 }
 
+extension SavedWindowPlacement {
+    /// The same placement without its window title.
+    func withoutTitle() -> SavedWindowPlacement {
+        SavedWindowPlacement(bundleID: bundleID, appName: appName, windowTitle: "", displayIndex: displayIndex,
+                             relX: relX, relY: relY, relW: relW, relH: relH)
+    }
+}
+
 struct WorkspaceSnapshot: Identifiable, Codable {
     let id: UUID
     var name: String
@@ -149,9 +157,10 @@ final class WorkspaceManager {
             return AppRef(pid: app.processIdentifier, bundleID: bundleID, name: app.localizedName ?? bundleID)
         }
 
+        let excluded = Set(Settings.shared.excludedBundleIDs)
         isCapturing = true
         axQueue.async { [weak self] in
-            let placements = Self.collectPlacements(of: apps, screens: screens)
+            let placements = Self.placementsForSaving(Self.collectPlacements(of: apps, screens: screens), excludedBundleIDs: excluded)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isCapturing = false
@@ -353,6 +362,12 @@ final class WorkspaceManager {
     /// index pairs, in target order. All exact title matches are assigned first, so a saved window whose title
     /// has changed can't take the window another one names exactly; the remaining targets then take the
     /// remaining windows in order.
+    /// Placements as they're saved: windows of apps the user excluded keep their place in the layout, but
+    /// not their titles, which can name documents, mails or chats. Untitled windows are placed in order.
+    static func placementsForSaving(_ placements: [SavedWindowPlacement], excludedBundleIDs: Set<String>) -> [SavedWindowPlacement] {
+        placements.map { excludedBundleIDs.contains($0.bundleID) ? $0.withoutTitle() : $0 }
+    }
+
     static func assignWindows(targetTitles: [String], windowTitles: [String]) -> [(target: Int, window: Int)] {
         var windowFor = [Int?](repeating: nil, count: targetTitles.count)
         var taken = Set<Int>()

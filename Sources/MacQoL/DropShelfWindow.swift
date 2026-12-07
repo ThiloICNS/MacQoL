@@ -445,17 +445,27 @@ final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
             return true
         }
 
-        // 3. Text / URL snippet
-        if let text = pb.string(forType: .string), let fileName = Self.snippetFileName(for: text) {
-            save(.text(text), displayName: fileName)
+        // 3. Text / URL snippet: the shelf shows its first words, but the file is named neutrally, since the
+        //    name goes wherever the file is dragged (and dropped text may be a token or a password)
+        if let text = pb.string(forType: .string), let label = Self.snippetLabel(for: text) {
+            save(.text(text), displayName: label, fileName: Self.snippetDiskName(at: Date()))
             return true
         }
         return false
     }
 
-    /// The file name for dropped text: its first words, or nil if it's only whitespace. Only the first 200
-    /// characters are looked at, so a drop of megabytes doesn't run the regex over all of it.
-    static func snippetFileName(for text: String) -> String? {
+    /// The name a dropped text's file gets on disk, e.g. "Text Snippet 2026-12-07 at 09.41.12.txt": the
+    /// moment it was dropped, never its content (no colons, which Finder shows as slashes).
+    static func snippetDiskName(at date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        return "Text Snippet \(formatter.string(from: date)).txt"
+    }
+
+    /// The shelf row's label for dropped text: its first words, or nil if it's only whitespace. Only the first
+    /// 200 characters are looked at, so a drop of megabytes doesn't run the regex over all of it.
+    static func snippetLabel(for text: String) -> String? {
         guard let start = text.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) else {
             return nil
         }
@@ -464,12 +474,13 @@ final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let shortName = String(preview.prefix(24))
             .trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: "/", with: "-")
-        return "\(shortName.isEmpty ? "Snippet" : shortName).txt"
+        return shortName.isEmpty ? "Snippet" : shortName
     }
 
-    /// Writes a dropped image or text to the shelf's folder in the background, then adds it to the shelf.
-    private func save(_ content: DroppedContent, displayName: String) {
-        let url = Self.temporaryFolder.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(displayName)")
+    /// Writes a dropped image or text to the shelf's folder in the background, then adds it to the shelf,
+    /// labeled `displayName`. The file is named `fileName` (by default the label).
+    private func save(_ content: DroppedContent, displayName: String, fileName: String? = nil) {
+        let url = Self.temporaryFolder.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(fileName ?? displayName)")
         let dropGeneration = generation
         ioQueue.async { [weak self] in
             let written = Self.write(content, to: url)
