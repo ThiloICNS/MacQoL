@@ -48,6 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // ⇧↵ ("paste as plain text") is often still held at this point
             SyntheticKeys.pasteAfterModifiersRelease()
         }
+        Diagnostics.tapState = { [weak self] in
+            guard let manager = self?.eventManager, manager.isRunning else { return .notInstalled }
+            return manager.isTapEnabled ? .running : .switchedOff
+        }
         eventManager.onDragShakeDetected = { quartzPt in
             DropShelfWindow.shared.summonFromShake(atQuartzPoint: quartzPt)
         }

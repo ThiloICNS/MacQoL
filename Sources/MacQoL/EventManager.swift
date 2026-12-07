@@ -64,6 +64,11 @@ final class EventManager {
         eventTap != nil
     }
 
+    /// Whether the tap is on: macOS switches a tap off when it was too slow (MacQoL turns it back on).
+    var isTapEnabled: Bool {
+        eventTap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false
+    }
+
     @discardableResult
     func start() -> Bool {
         guard eventTap == nil else { return true }

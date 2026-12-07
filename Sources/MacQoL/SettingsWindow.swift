@@ -35,6 +35,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let tab {
             model?.selectedTab = tab
         }
+        model?.windowWillShow()
 
         // Fit the screen being worked on: the window is reused and may last have been on another display
         let mouse = NSEvent.mouseLocation
@@ -66,8 +67,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     /// Builds the window. Separate from `show` so tests can create it offscreen.
-    static func makeWindow(registry: ShortcutRegistry) -> (window: NSWindow, model: SettingsModel) {
-        let model = SettingsModel(registry: registry)
+    static func makeWindow(
+        registry: ShortcutRegistry,
+        diagnosticsSources: DiagnosticsSources = .live
+    ) -> (window: NSWindow, model: SettingsModel) {
+        let model = SettingsModel(registry: registry, diagnosticsSources: diagnosticsSources)
         let hosting = NSHostingController(rootView: SettingsView(model: model))
         // The window only takes the content's minimum size; its height is left to the screen and the user
         hosting.sizingOptions = [.minSize]
@@ -140,6 +144,7 @@ final class SettingsModel: ObservableObject {
         case layouts
         case shortcuts
         case excludedApps
+        case diagnostics
     }
 
     let registry: ShortcutRegistry
@@ -156,9 +161,10 @@ final class SettingsModel: ObservableObject {
     @Published private var rejection: (action: HotkeyAction, message: String)?
     private var observers: [NSObjectProtocol] = []
 
-    init(registry: ShortcutRegistry, selectedTab: Tab = .general) {
+    init(registry: ShortcutRegistry, selectedTab: Tab = .general, diagnosticsSources: DiagnosticsSources = .live) {
         self.registry = registry
         self.selectedTab = selectedTab
+        self.diagnosticsSources = diagnosticsSources
         let center = NotificationCenter.default
         let names: [Notification.Name] = [
             Settings.didChangeNotification,
@@ -170,6 +176,66 @@ final class SettingsModel: ObservableObject {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.objectWillChange.send()
             })
+        }
+        // Back from System Settings, a permission may have changed
+        observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.selectedTab == .diagnostics else { return }
+            self.refreshDiagnostics()
+        })
+    }
+
+    // MARK: Diagnostics
+
+    private let diagnosticsSources: DiagnosticsSources
+    /// What the Diagnostics tab shows; read when it opens and when MacQoL comes back to the front.
+    @Published private(set) var diagnostics: DiagnosticsSnapshot?
+    @Published private(set) var isCopyingDiagnostics = false
+
+    func refreshDiagnostics() {
+        diagnostics = makeDiagnosticsSnapshot()
+    }
+
+    /// The window is reused, and SwiftUI doesn't tell a tab it appeared again when the window is shown with
+    /// that tab still selected: refresh Diagnostics here.
+    func windowWillShow() {
+        if selectedTab == .diagnostics {
+            refreshDiagnostics()
+        }
+    }
+
+    private func makeDiagnosticsSnapshot() -> DiagnosticsSnapshot {
+        Diagnostics.snapshot(
+            tapState: diagnosticsSources.tapState(),
+            isPaused: FeatureGate.shared.isPaused,
+            shortcut: { Settings.shared.shortcut(for: $0) },
+            note: { [self] action in standingNote(for: action).map { ($0.text, $0.isProblem) } },
+            excludedAppCount: Settings.shared.excludedBundleIDs.count
+        )
+    }
+
+    /// Reads MacQoL's log off the main thread, then copies the report.
+    func copyDiagnostics() {
+        guard !isCopyingDiagnostics else { return }
+        isCopyingDiagnostics = true
+        let snapshot = makeDiagnosticsSnapshot()
+        diagnostics = snapshot
+        let since = snapshot.launchedAt ?? Date().addingTimeInterval(-3600)
+        let sources = diagnosticsSources
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let lines = sources.readLog(since)
+            DispatchQueue.main.async {
+                let report = Diagnostics.report(snapshot, logLines: lines, logSince: snapshot.launchedAt, now: Date())
+                sources.copyToClipboard(report)
+                self?.isCopyingDiagnostics = false
+                HUDToast.show("✓ Diagnostics copied (\(lines.count) log \(lines.count == 1 ? "line" : "lines"))")
+            }
+        }
+    }
+
+    /// Opens a Privacy & Security pane in System Settings.
+    func openPrivacySettings(_ anchor: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -253,6 +319,11 @@ final class SettingsModel: ObservableObject {
         if let rejection, rejection.action == action {
             return Note(text: rejection.message, isProblem: true)
         }
+        return standingNote(for: action)
+    }
+
+    /// The note about the shortcut as it is, without a combination just refused while recording.
+    func standingNote(for action: HotkeyAction) -> Note? {
         if !action.isFeatureEnabled, let feature = action.featureName {
             return Note(text: "Inactive: “\(feature)” is off in General", isProblem: false)
         }
@@ -371,6 +442,9 @@ struct SettingsView: View {
             ExcludedAppsSettingsView(model: model)
                 .tabItem { Text("Excluded Apps") }
                 .tag(SettingsModel.Tab.excludedApps)
+            DiagnosticsSettingsView(model: model)
+                .tabItem { Text("Diagnostics") }
+                .tag(SettingsModel.Tab.diagnostics)
         }
         .padding()
         .frame(
@@ -552,6 +626,133 @@ private struct ShortcutRow: View {
                         .foregroundStyle(note.isProblem ? Color.red : Color.secondary)
                 }
             }
+        }
+    }
+}
+
+/// Permissions and status at a glance, and Copy Diagnostics for reporting a problem. Everything shown is read
+/// without prompting; details about the Mac are only in the copied report.
+private struct DiagnosticsSettingsView: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Form {
+            if let d = model.diagnostics {
+                Section("Permissions") {
+                    StatusRow(
+                        title: "Accessibility",
+                        state: d.accessibilityGranted ? .good : .bad,
+                        detail: d.accessibilityGranted
+                            ? "Granted"
+                            : "Not granted: the mouse and window features and pasting are off",
+                        action: ("Open Settings…", { model.openPrivacySettings("Privacy_Accessibility") })
+                    )
+                    StatusRow(
+                        title: "Screen Recording",
+                        state: d.screenRecordingReported ? .good : .warning,
+                        detail: d.screenRecordingReported
+                            ? "macOS reports it granted"
+                            : "macOS reports it not granted (this can lag until MacQoL restarts). Text extraction, pins and the ruler need it",
+                        action: ("Open Settings…", { model.openPrivacySettings("Privacy_ScreenCapture") })
+                    )
+                    StatusRow(
+                        title: "Files & Folders",
+                        state: .neutral,
+                        detail: "macOS asks the first time you paste files from Desktop, Documents or Downloads",
+                        action: ("Open Settings…", { model.openPrivacySettings("Privacy_FilesAndFolders") })
+                    )
+                }
+                Section("Status") {
+                    if d.runningCopyIsOutdated {
+                        StatusRow(
+                            title: "Newer build installed",
+                            state: .bad,
+                            detail: "The MacQoL on disk is newer than the one running: quit MacQoL and open it again",
+                            action: nil
+                        )
+                    }
+                    StatusRow(
+                        title: "Mouse and window features",
+                        state: d.tapState == .running ? .good : (d.tapState == .switchedOff ? .warning : .bad),
+                        detail: Diagnostics.tapText(d.tapState).prefix(1).uppercased() + Diagnostics.tapText(d.tapState).dropFirst(),
+                        action: nil
+                    )
+                    StatusRow(
+                        title: "Shortcuts",
+                        state: d.shortcutProblems.isEmpty ? .good : .warning,
+                        detail: Diagnostics.shortcutSummary(active: d.activeShortcutCount, problems: d.shortcutProblems),
+                        action: nil
+                    )
+                    if d.isPaused {
+                        StatusRow(title: "Paused", state: .warning, detail: "Shortcuts and the mouse and window features are off", action: nil)
+                    }
+                }
+                Section {
+                    HStack(alignment: .top) {
+                        Text("Copies these details, the Mac's setup and MacQoL's log since it started, for reporting a problem. No clipboard, note or screen contents; lines about window shortcuts name the app that was in front.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Copy Diagnostics") {
+                            model.copyDiagnostics()
+                        }
+                        .disabled(model.isCopyingDiagnostics)
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            model.refreshDiagnostics()
+        }
+    }
+}
+
+private struct StatusRow: View {
+    enum State {
+        case good, warning, bad, neutral
+    }
+
+    let title: String
+    let state: State
+    let detail: String
+    let action: (String, () -> Void)?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: symbol)
+                .foregroundStyle(color)
+                .frame(width: 16)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            if let action {
+                Button(action.0, action: action.1)
+            }
+        }
+    }
+
+    private var symbol: String {
+        switch state {
+        case .good: return "checkmark.circle.fill"
+        case .warning: return "exclamationmark.triangle.fill"
+        case .bad: return "xmark.circle.fill"
+        case .neutral: return "info.circle"
+        }
+    }
+
+    private var color: Color {
+        switch state {
+        case .good: return .green
+        case .warning: return .orange
+        case .bad: return .red
+        case .neutral: return .secondary
         }
     }
 }
