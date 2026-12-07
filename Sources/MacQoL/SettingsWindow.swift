@@ -17,6 +17,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// already nil by the time Settings closes. Cleared after use.
     private var appToReactivate: NSRunningApplication?
     private var resignObserver: NSObjectProtocol?
+    private var otherAppObserver: NSObjectProtocol?
 
     /// The window's size when there's room for it; on smaller screens it starts smaller and its form scrolls.
     static let idealContentSize = NSSize(width: 580, height: 760)
@@ -63,6 +64,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         ) { [weak self] _ in
             // User switched to another app while Settings stayed open: don't yank focus back to an older app later
             self?.appToReactivate = nil
+        }
+        // macOS may hold back MacQoL's activation when Settings opens; then MacQoL never resigns, and only
+        // another app becoming active tells that the user moved on. (Not "the window lost focus": its own
+        // app chooser sheet takes focus too.)
+        otherAppObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app != NSRunningApplication.current {
+                self?.appToReactivate = nil
+            }
         }
     }
 

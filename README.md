@@ -23,7 +23,7 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 - **Plain-Text Paste (`⇧⌘V`):** Strips formatting before pasting and restores the original rich clipboard afterwards, also when pressed several times in a row.
 
 ### Window Management & Workspace Layouts
-- **Workspace Window Layouts:** Save multi-app window arrangements proportionally (`Window Layouts ▸ Save Current Window Layout…` or **Settings → Layouts**) so they adapt seamlessly between laptop and external monitors. Assign optional global shortcuts to the first three slots. Windows of excluded apps are saved without their titles.
+- **Workspace Window Layouts:** Save multi-app window arrangements proportionally (`Window Layouts ▸ Save Current Window Layout…` or **Settings → Layouts**) so they adapt seamlessly between laptop and external monitors. Assign optional global shortcuts to the first three slots. Applying a layout opens apps that aren't running, shows apps hidden with `⌘H`, and has apps that are running without a window open one (as a click on their Dock icon does). Windows of excluded apps are saved without their titles.
 - **Double-Click Titlebar to Maximize / Restore:** Uses stable `CGWindowID` tracking to reliably toggle between maximized and original window size. A window snapped to a half, third or quarter is maximized too; double-clicking it again restores its size from before it was snapped.
 - **Drag-to-Edge Window Snapping:** Drag a window to the top edge (maximize), left/right edges (halves), or screen corners (quarters) with a translucent preview overlay.
 - **Unsnap Window on Drag:** Dragging a snapped/maximized window away automatically restores its previous size under the cursor (unless you've resized it by hand since).

@@ -235,7 +235,7 @@ final class WorkspaceManager {
         guard !screens.isEmpty else { return }
 
         let runningApps = NSWorkspace.shared.runningApplications
-        var running: [(pid: pid_t, name: String, targets: [WindowTarget])] = []
+        var running: [(pid: pid_t, name: String, url: URL?, targets: [WindowTarget])] = []
         var unhidden: [(pid: pid_t, targets: [WindowTarget])] = []
         var toLaunch: [(url: URL, targets: [WindowTarget])] = []
         for (bundleID, placements) in Dictionary(grouping: snapshot.placements, by: \.bundleID) {
@@ -248,7 +248,7 @@ final class WorkspaceManager {
                     app.unhide()
                     unhidden.append((app.processIdentifier, targets))
                 } else {
-                    running.append((app.processIdentifier, app.localizedName ?? bundleID, targets))
+                    running.append((app.processIdentifier, app.localizedName ?? bundleID, app.bundleURL, targets))
                 }
             } else if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
                 toLaunch.append((appURL, targets))
@@ -290,20 +290,36 @@ final class WorkspaceManager {
         let name = snapshot.name
         let opening = toLaunch.count
         let showing = unhidden.count
-        axQueue.async {
+        axQueue.async { [weak self] in
             var moved = 0
-            var withoutWindows: [String] = []
+            var windowless: [(pid: pid_t, name: String, url: URL?, targets: [WindowTarget])] = []
             for app in running {
                 if let placed = Self.place(app.targets, inAppWithPID: app.pid) {
                     moved += placed
                 } else {
-                    // Running without any window (closed, not quit): nothing is opened for it
-                    withoutWindows.append(app.name)
+                    windowless.append(app)
                 }
             }
             DispatchQueue.main.async {
+                // Running without any window (closed, not quit): asked for one, as a click on its Dock icon
+                // does, without bringing it to the front; its windows are placed once they appear
+                for app in windowless {
+                    guard let self, let url = app.url else { continue }
+                    group.enter()
+                    let config = NSWorkspace.OpenConfiguration()
+                    config.activates = false
+                    NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] _, _ in
+                        guard let self else {
+                            group.leave()
+                            return
+                        }
+                        self.placeWhenWindowsAppear(app.targets, pid: app.pid, attemptsLeft: Self.launchAttempts) {
+                            group.leave()
+                        }
+                    }
+                }
                 HUDToast.show(Self.appliedMessage(name: name, moved: moved, opening: opening, showing: showing,
-                                                  withoutWindows: withoutWindows))
+                                                  reopening: windowless.map(\.name)))
                 group.leave()
             }
         }
@@ -322,7 +338,7 @@ final class WorkspaceManager {
         isApplying = false
     }
 
-    static func appliedMessage(name: String, moved: Int, opening: Int, showing: Int = 0, withoutWindows: [String] = []) -> String {
+    static func appliedMessage(name: String, moved: Int, opening: Int, showing: Int = 0, reopening: [String] = []) -> String {
         var detail = moved == 1 ? "1 window" : "\(moved) windows"
         if opening > 0 {
             detail += opening == 1 ? ", opening 1 app" : ", opening \(opening) apps"
@@ -330,11 +346,10 @@ final class WorkspaceManager {
         if showing > 0 {
             detail += showing == 1 ? ", showing 1 hidden app" : ", showing \(showing) hidden apps"
         }
-        var message = "✓ Applied “\(name)” (\(detail))"
-        if !withoutWindows.isEmpty {
-            message += ". No open window in \(withoutWindows.joined(separator: ", "))"
+        if !reopening.isEmpty {
+            detail += ", new window in \(reopening.joined(separator: ", "))"
         }
-        return message
+        return "✓ Applied “\(name)” (\(detail))"
     }
 
     /// For an app the layout opened: looks for its windows every `launchRetryInterval`, and places them once
