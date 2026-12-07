@@ -19,7 +19,8 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
     private var emptyLabel: NSTextField!
 
     private var filteredEntries: [ClipboardEntry] = []
-    private weak var previousApp: NSRunningApplication?
+    /// The app to paste into. Held strongly (NSWorkspace doesn't keep the object alive) and cleared on close.
+    private var previousApp: NSRunningApplication?
     private var localKeyMonitor: Any?
     /// A ⌘1–9 press waiting for its digit to be released.
     private var pendingQuickPaste: (keyCode: UInt16, entryID: UUID)?
@@ -68,6 +69,7 @@ final class ClipboardHistoryPanel: NSObject, NSTextFieldDelegate, NSTableViewDat
 
     func close() {
         pendingQuickPaste = nil
+        previousApp = nil // a paste reads it before closing
         removeLocalKeyMonitor()
         panel.orderOut(nil)
     }

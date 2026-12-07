@@ -55,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         ClipboardManager.shared.startMonitoring()
+        // Dropped images and text a crash or force quit left in the shelf's own temporary folder
+        DropShelfWindow.removeLeftoverTemporaryFiles()
         setupStatusItem()
 
         let center = NotificationCenter.default
@@ -71,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ClipboardManager.shared.stopMonitoring()
         ClipboardManager.shared.flushPendingWrites()
         ScratchpadPanel.shared.flushPendingWrites()
+        WorkspaceManager.shared.flushPendingWrites()
         DropShelfWindow.shared.cleanupTemporaryFiles()
         KeepAwakeManager.shared.disable()
         eventManager.stop()

@@ -25,6 +25,19 @@ final class AccessibilityHelper {
         var screenVisibleQuartz: CGRect
         /// Whether that last change maximized the window (rather than snapping it to a half, third or quarter).
         var appliedIsMaximized: Bool
+        /// The frame MacQoL asked for in that change. Apps such as Firefox report their new size a moment
+        /// late, so the settled frame can still be the old one.
+        var requestedFrame: CGRect? = nil
+    }
+
+    /// Whether a window is still as MacQoL left it: at the frame it settled at, or at the frame MacQoL asked
+    /// for (it may not have reported settling yet). A window resized by hand since matches neither.
+    static func isStillAsLeft(current: CGRect, state: SavedWindowState) -> Bool {
+        if isStillAsSnapped(current: current, applied: state.appliedFrame) {
+            return true
+        }
+        guard let requested = state.requestedFrame else { return false }
+        return isStillAsSnapped(current: current, applied: requested)
     }
 
     /// Cache of pre-maximize/pre-snap frames keyed by stable window ID.
@@ -566,6 +579,7 @@ final class AccessibilityHelper {
             let stillExists = validVisibleRects.contains { isApproximatelyEqual($0, state.screenVisibleQuartz, tolerance: 24) }
             if !stillExists {
                 state.appliedFrame = .null
+                state.requestedFrame = nil
                 savedStates[key] = state
             }
         }
@@ -609,26 +623,36 @@ final class AccessibilityHelper {
 
     /// Records a snap (or a maximize, `maximized`) of the window from `frame` to `applied`. An earlier
     /// original frame is kept, so Restore goes back to the size before the first snap.
-    static func saveFrameIfNeeded(_ frame: CGRect, applied: CGRect, maximized: Bool, for window: AXUIElement, on screen: NSScreen) {
+    static func saveFrameIfNeeded(
+        _ frame: CGRect,
+        applied: CGRect,
+        requested: CGRect? = nil,
+        maximized: Bool,
+        for window: AXUIElement,
+        on screen: NSScreen
+    ) {
         let key = windowKey(for: window)
         let maxQuartz = appKitToQuartz(screen.visibleFrame)
-        if let state = stateAfterChange(savedStates[key], from: frame, applied: applied, maximized: maximized, visible: maxQuartz) {
+        if let state = stateAfterChange(savedStates[key], from: frame, applied: applied, requested: requested,
+                                        maximized: maximized, visible: maxQuartz) {
             savedStates[key] = state
         }
     }
 
-    /// The saved state after MacQoL snaps or maximizes a window from `frame` to `applied`; nil (nothing to
-    /// save) for a first change that starts from an already maximized window.
+    /// The saved state after MacQoL snaps or maximizes a window from `frame` to `applied` (having asked for
+    /// `requested`); nil (nothing to save) for a first change that starts from an already maximized window.
     static func stateAfterChange(
         _ existing: SavedWindowState?,
         from frame: CGRect,
         applied: CGRect,
+        requested: CGRect? = nil,
         maximized: Bool,
         visible: CGRect
     ) -> SavedWindowState? {
         // Keep the earlier originalFrame only if the window wasn't manually resized since the previous snap
-        if var state = existing, isStillAsSnapped(current: frame, applied: state.appliedFrame) {
+        if var state = existing, isStillAsLeft(current: frame, state: state) {
             state.appliedFrame = applied
+            state.requestedFrame = requested
             state.screenVisibleQuartz = visible
             state.appliedIsMaximized = maximized
             return state
@@ -636,7 +660,8 @@ final class AccessibilityHelper {
         guard !isApproximatelyEqual(frame, visible, tolerance: 24) else {
             return nil
         }
-        return SavedWindowState(originalFrame: frame, appliedFrame: applied, screenVisibleQuartz: visible, appliedIsMaximized: maximized)
+        return SavedWindowState(originalFrame: frame, appliedFrame: applied, screenVisibleQuartz: visible,
+                                appliedIsMaximized: maximized, requestedFrame: requested)
     }
 
     /// Whether a title-bar double-click restores the window rather than maximizing it: only a maximized
@@ -684,7 +709,7 @@ final class AccessibilityHelper {
         // Otherwise maximize to current screen's visibleFrame
         let originalToKeep: CGRect
         if let existing = savedStates[key],
-           isStillAsSnapped(current: currentFrame, applied: existing.appliedFrame),
+           isStillAsLeft(current: currentFrame, state: existing),
            (existing.originalFrame.width < maxQuartz.width - 36 || existing.originalFrame.height < maxQuartz.height - 36) {
             originalToKeep = existing.originalFrame
         } else {
@@ -697,7 +722,8 @@ final class AccessibilityHelper {
             originalFrame: originalToKeep,
             appliedFrame: settledNow,
             screenVisibleQuartz: maxQuartz,
-            appliedIsMaximized: true
+            appliedIsMaximized: true,
+            requestedFrame: maxQuartz
         )
         refreshAppliedFrameLater(of: window, key: key)
     }
@@ -709,7 +735,7 @@ final class AccessibilityHelper {
               let screen = screen(containingQuartzRect: currentFrame) else {
             return false
         }
-        guard isStillAsSnapped(current: currentFrame, applied: saved.appliedFrame) else {
+        guard isStillAsLeft(current: currentFrame, state: saved) else {
             savedStates.removeValue(forKey: key)
             return false
         }
@@ -735,7 +761,7 @@ final class AccessibilityHelper {
             return nil
         }
         // Resized by hand (or changed otherwise) since MacQoL snapped it: the saved size is stale
-        guard isStillAsSnapped(current: initialFrame, applied: state.appliedFrame) else {
+        guard isStillAsLeft(current: initialFrame, state: state) else {
             Log.windows.notice("Window drag in \(appName(of: window), privacy: .public): not unsnapping, it changed since it was snapped (now \(Int(initialFrame.width))×\(Int(initialFrame.height)), snapped \(Int(state.appliedFrame.width))×\(Int(state.appliedFrame.height)))")
             savedStates.removeValue(forKey: key)
             return nil
@@ -823,7 +849,7 @@ final class AccessibilityHelper {
         }
         if let orig = originalFrame {
             // Keeps an earlier saved original, so Restore goes back to the size before the first snap
-            saveFrameIfNeeded(orig, applied: settled, maximized: zone == .maximize, for: window, on: screen)
+            saveFrameIfNeeded(orig, applied: settled, requested: targetQuartz, maximized: zone == .maximize, for: window, on: screen)
             refreshAppliedFrameLater(of: window, key: key)
         }
     }

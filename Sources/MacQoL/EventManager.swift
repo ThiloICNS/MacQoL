@@ -30,6 +30,8 @@ final class EventManager {
     private var modDragFlags: CGEventFlags = []
     private var modDragHasMoved = false
     private var lastModDragApplyTime: CFAbsoluteTime = 0
+    /// The latest drag position not applied yet (skipped by the rate limit).
+    private var pendingModDragLocation: CGPoint?
 
     // Titlebar drag-to-snap state
     private var trackedWindow: AXUIElement?
@@ -364,6 +366,9 @@ final class EventManager {
         let wasClick = !modDragHasMoved
         let point = modDragStartPoint
         let flags = modDragFlags
+        if let last = pendingModDragLocation, !wasClick {
+            applyModifierDrag(at: last)
+        }
         resetModifierDragState()
         if wasClick {
             Log.windows.notice("⌃⌘-click without a drag: passing the click on to the app")
@@ -377,20 +382,39 @@ final class EventManager {
     }
 
     private func handleRightMouseDragged(_ event: CGEvent) -> Bool {
-        guard modDragMode == .resize,
-              let window = modDragWindow,
-              let initial = modDragInitialFrame else {
+        guard modDragMode == .resize else {
             return false
         }
-        let loc = event.location
-        guard modifierDragHasStarted(at: loc) else { return true }
-        let now = CFAbsoluteTimeGetCurrent()
-        guard now - lastModDragApplyTime >= 0.012 else { return true }
-        lastModDragApplyTime = now
-        let newW = max(220, initial.width + (loc.x - modDragStartPoint.x))
-        let newH = max(140, initial.height + (loc.y - modDragStartPoint.y))
-        AccessibilityHelper.setSize(CGSize(width: newW, height: newH), of: window)
+        modifierDragMoved(to: event.location)
         return true
+    }
+
+    /// Moves or resizes the window for a ⌃⌘-drag, at most about 85 times a second. A position skipped that
+    /// way is kept and applied on release, so the window ends exactly where the mouse let go.
+    private func modifierDragMoved(to loc: CGPoint) {
+        guard modifierDragHasStarted(at: loc) else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastModDragApplyTime >= 0.012 else {
+            pendingModDragLocation = loc
+            return
+        }
+        lastModDragApplyTime = now
+        pendingModDragLocation = nil
+        applyModifierDrag(at: loc)
+    }
+
+    private func applyModifierDrag(at loc: CGPoint) {
+        guard let window = modDragWindow, let initial = modDragInitialFrame else { return }
+        let dx = loc.x - modDragStartPoint.x
+        let dy = loc.y - modDragStartPoint.y
+        switch modDragMode {
+        case .move:
+            AccessibilityHelper.setPosition(CGPoint(x: initial.origin.x + dx, y: initial.origin.y + dy), of: window)
+        case .resize:
+            AccessibilityHelper.setSize(CGSize(width: max(220, initial.width + dx), height: max(140, initial.height + dy)), of: window)
+        case nil:
+            break
+        }
     }
 
     private func resetModifierDragState() {
@@ -399,6 +423,7 @@ final class EventManager {
         modDragInitialFrame = nil
         modDragFlags = []
         modDragHasMoved = false
+        pendingModDragLocation = nil
     }
 
     // MARK: - 4. Double-Click Titlebar, Drag-to-Snap & Unsnap on Drag
@@ -468,19 +493,8 @@ final class EventManager {
 
     private func handleLeftMouseDragged(_ event: CGEvent) -> Bool {
         // Handle active ⌃⌘ move
-        if modDragMode == .move,
-           let window = modDragWindow,
-           let initial = modDragInitialFrame {
-            let loc = event.location
-            guard modifierDragHasStarted(at: loc) else { return true }
-            let now = CFAbsoluteTimeGetCurrent()
-            guard now - lastModDragApplyTime >= 0.011 else { return true }
-            lastModDragApplyTime = now
-            let newOrigin = CGPoint(
-                x: initial.origin.x + (loc.x - modDragStartPoint.x),
-                y: initial.origin.y + (loc.y - modDragStartPoint.y)
-            )
-            AccessibilityHelper.setPosition(newOrigin, of: window)
+        if modDragMode == .move {
+            modifierDragMoved(to: event.location)
             return true
         }
 

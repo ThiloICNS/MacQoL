@@ -1,4 +1,5 @@
 import Cocoa
+import ImageIO
 import UniformTypeIdentifiers
 
 struct ShelfItem: Identifiable {
@@ -15,17 +16,28 @@ private final class ShelfDropReceivingView: NSVisualEffectView {
         didSet { needsDisplay = true }
     }
 
+    private static let acceptedTypes: [NSPasteboard.PasteboardType] =
+        [.fileURL, .URL, .string] + DropShelfWindow.imageDataTypes + DropShelfWindow.convertibleImageTypes
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        registerForDraggedTypes([.fileURL, .png, .tiff, .URL, .string])
+        registerForDraggedTypes(Self.acceptedTypes)
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        registerForDraggedTypes([.fileURL, .png, .tiff, .URL, .string])
+        registerForDraggedTypes(Self.acceptedTypes)
+    }
+
+    /// Whether the drag started on the shelf itself (a row or the Drag All pill). Dropped back here, it would
+    /// add its items a second time and then count as a finished drag-out, which empties the shelf.
+    private func isFromThisShelf(_ sender: NSDraggingInfo) -> Bool {
+        guard let source = sender.draggingSource as? NSView else { return false }
+        return source.window === window
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !isFromThisShelf(sender) else { return [] }
         isDragInside = true
         return .copy
     }
@@ -36,6 +48,7 @@ private final class ShelfDropReceivingView: NSVisualEffectView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         isDragInside = false
+        guard !isFromThisShelf(sender) else { return false }
         return onDropPasteboard?(sender.draggingPasteboard) ?? false
     }
 
@@ -59,10 +72,20 @@ private final class ShelfDropReceivingView: NSVisualEffectView {
 
 private final class DraggablePillView: NSView, NSDraggingSource {
     var itemsProvider: (() -> [ShelfItem])?
-    var onDragCompleted: ((Bool) -> Void)?
+    /// The IDs of the items the drag carried, and whether another app took them.
+    var onDragCompleted: ((Set<UUID>, Bool) -> Void)?
     let label = NSTextField(labelWithString: "")
 
+    /// Where the button went down. The drag starts only once the mouse has moved from there, so a plain
+    /// click never starts one.
+    private var mouseDownPoint: NSPoint?
+    private var draggedIDs: Set<UUID> = []
+    private static let dragThreshold: CGFloat = 3
+
     override var wantsUpdateLayer: Bool { true }
+
+    /// The shelf moves by its background; a drag that starts here is for the items.
+    override var mouseDownCanMoveWindow: Bool { false }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -85,30 +108,78 @@ private final class DraggablePillView: NSView, NSDraggingSource {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    /// The label is only decoration: the whole pill takes the mouse, so it alone decides that a drag here
+    /// drags the items rather than moving the shelf.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         .copy
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        onDragCompleted?(operation != [])
+        let ids = draggedIDs
+        draggedIDs = []
+        onDragCompleted?(ids, operation != [])
     }
 
     override func mouseDown(with event: NSEvent) {
+        mouseDownPoint = event.locationInWindow
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = mouseDownPoint else { return }
+        let point = event.locationInWindow
+        guard hypot(point.x - start.x, point.y - start.y) >= Self.dragThreshold else { return }
+        mouseDownPoint = nil
         guard let items = itemsProvider?(), !items.isEmpty else { return }
+
+        let origin = convert(start, from: nil)
         let draggingItems: [NSDraggingItem] = items.enumerated().map { idx, shelfItem in
             let item = NSDraggingItem(pasteboardWriter: shelfItem.url as NSURL)
-            let icon = shelfItem.icon
             let offset = CGFloat(min(idx, 4)) * 4
-            item.setDraggingFrame(NSRect(x: offset, y: offset, width: 32, height: 32), contents: icon)
+            item.setDraggingFrame(
+                NSRect(x: origin.x - 16 + offset, y: origin.y - 16 + offset, width: 32, height: 32),
+                contents: shelfItem.icon
+            )
             return item
         }
+        draggedIDs = Set(items.map(\.id))
         beginDraggingSession(with: draggingItems, event: event, source: self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        mouseDownPoint = nil
     }
 }
 
 /// Floating Dropover/Yoink-style temporary file/image/text shelf (⌃⌥D or shake mouse while dragging).
-final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSDraggingSource {
+///
+/// Dropped images and text become files in the shelf's own temporary folder. They're written on a
+/// background queue, because the main thread also runs MacQoL's mouse event tap. That folder is emptied at
+/// quit and, in case MacQoL didn't quit cleanly, again at the next launch; the shelf never deletes anything
+/// outside it.
+final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     static let shared = DropShelfWindow()
+
+    /// Image formats written to disk unchanged, in order of preference: an original GIF, PNG, JPEG or HEIC
+    /// over a TIFF that the source may have converted it to.
+    fileprivate static let imageDataTypes: [NSPasteboard.PasteboardType] =
+        [UTType.gif, .png, .jpeg, .heic, .tiff].map { NSPasteboard.PasteboardType($0.identifier) }
+    /// Other image data NSImage can read (PDF, BMP, …), converted to PNG.
+    fileprivate static let convertibleImageTypes: [NSPasteboard.PasteboardType] =
+        NSImage.imageTypes.map { NSPasteboard.PasteboardType($0) }.filter { !imageDataTypes.contains($0) }
+
+    /// The shelf's own folder for dropped images and text.
+    private static let temporaryFolder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("MacQoL-Shelf", isDirectory: true)
+    /// Set once an earlier session's leftovers are gone (main thread).
+    private static var leftoversRemoved = false
 
     private var panel: NSPanel!
     private var rootView: ShelfDropReceivingView!
@@ -122,10 +193,17 @@ final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var items: [ShelfItem] = []
     private var keepItemsAfterDragOut = false
     private var draggedOutIDs: Set<UUID> = []
-    private var pendingTempCleanupURLs: Set<URL> = []
+    /// Temporary files that were dragged out at least once. The app that took one may read it later or keep
+    /// its path, so it stays on disk until quit, even after it has left the shelf.
+    private var handedOutURLs: Set<URL> = []
+    /// Bumped when the shelf is cleared, so a drop still being written then isn't added afterwards.
+    private var generation = 0
+    /// Writes dropped images and text, one at a time in drop order.
+    private let ioQueue = DispatchQueue(label: "com.local.MacQoL.dropShelf", qos: .userInitiated)
 
     private override init() {
         super.init()
+        Self.removeLeftoverTemporaryFiles()
         buildPanel()
     }
 
@@ -169,34 +247,39 @@ final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
         panel.orderOut(nil)
     }
 
+    // MARK: - Temporary Files
+
+    /// At quit: deletes the shelf's temporary folder, with every dropped image and text in it.
     func cleanupTemporaryFiles() {
-        for item in items where item.isTemporary {
-            try? FileManager.default.removeItem(at: item.url)
-        }
+        ioQueue.sync {} // A drop still being written mustn't land after the folder is gone
+        generation += 1
         items.removeAll()
-        for url in pendingTempCleanupURLs {
-            try? FileManager.default.removeItem(at: url)
-        }
-        pendingTempCleanupURLs.removeAll()
-        if let dir = tempDirectory {
-            try? FileManager.default.removeItem(at: dir)
-        }
+        handedOutURLs.removeAll()
+        try? FileManager.default.removeItem(at: Self.temporaryFolder)
+        refreshUI()
     }
 
-    /// Receiving apps (browsers, Slack, Mail) often read dropped file URLs asynchronously
-    /// shortly after the drag session ends, so keep temporary files alive briefly on disk.
-    private func scheduleDeferredTempCleanup(for urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        for url in urls {
-            pendingTempCleanupURLs.insert(url)
+    /// Deletes what an earlier session left in the shelf's folder (after a crash or a force quit). Call it at
+    /// launch. It does nothing once this session's shelf exists, so it never takes files the shelf shows.
+    static func removeLeftoverTemporaryFiles() {
+        guard !leftoversRemoved else { return }
+        leftoversRemoved = true
+        try? FileManager.default.removeItem(at: temporaryFolder)
+    }
+
+    /// Whether `url` is in the shelf's own folder, the only place the shelf deletes from.
+    private static func isInTemporaryFolder(_ url: URL) -> Bool {
+        guard url.deletingLastPathComponent().lastPathComponent == temporaryFolder.lastPathComponent else {
+            return false
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
-            for url in urls {
-                if self?.items.contains(where: { $0.url == url }) == true { continue }
-                try? FileManager.default.removeItem(at: url)
-                self?.pendingTempCleanupURLs.remove(url)
-            }
-        }
+        let folder = temporaryFolder.resolvingSymlinksInPath().standardizedFileURL.path
+        return url.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent().path == folder
+    }
+
+    /// Deletes a removed item's file if the shelf made it and no other app was given it.
+    private func discardFile(of item: ShelfItem) {
+        guard item.isTemporary, !handedOutURLs.contains(item.url), Self.isInTemporaryFolder(item.url) else { return }
+        try? FileManager.default.removeItem(at: item.url)
     }
 
     // MARK: - UI Construction
@@ -260,13 +343,9 @@ final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
         // Drag All pill
         dragAllPill = DraggablePillView(frame: NSRect(x: 12, y: rect.height - 64, width: rect.width - 24, height: 28))
         dragAllPill.itemsProvider = { [weak self] in self?.items ?? [] }
-        dragAllPill.onDragCompleted = { [weak self] didDrop in
-            guard let self, didDrop, !self.keepItemsAfterDragOut else { return }
-            let tempURLs = self.items.filter(\.isTemporary).map(\.url)
-            self.items.removeAll()
-            self.scheduleDeferredTempCleanup(for: tempURLs)
-            self.refreshUI()
-            self.close()
+        dragAllPill.onDragCompleted = { [weak self] ids, didDrop in
+            guard didDrop else { return }
+            self?.finishDragOut(of: ids)
         }
         rootView.addSubview(dragAllPill)
 
@@ -321,63 +400,151 @@ final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     // MARK: - Accepting Drops
 
-    private var tempDirectory: URL? {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("MacQoL-Shelf", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-        return dir
+    /// What a drop that isn't a file becomes. The bytes are read from the drag pasteboard during the drop;
+    /// encoding and writing happen on `ioQueue`.
+    private enum DroppedContent {
+        /// Image data in a format that is kept as it is.
+        case imageData(Data)
+        /// Image data NSImage can read, converted to PNG.
+        case convertedImage(Data)
+        case text(String)
     }
 
     private func acceptDrop(from pb: NSPasteboard) -> Bool {
-        var added = 0
-
-        // 1. Real files
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+        // 1. Files. A drop that carries any file URL only ever adds files, never an image or text copy of one
+        let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !urls.isEmpty {
+            var added = 0
             for url in urls {
                 guard let fileURL = (url as NSURL).filePathURL else { continue }
-                if items.contains(where: { !$0.isTemporary && $0.url == fileURL }) { continue }
+                // Already on the shelf, whether it was dropped as a file or made by the shelf
+                if items.contains(where: { $0.url.standardizedFileURL == fileURL.standardizedFileURL }) { continue }
                 let icon = NSWorkspace.shared.icon(forFile: fileURL.path)
-                items.append(ShelfItem(url: fileURL, displayName: fileURL.lastPathComponent, icon: icon, isTemporary: false))
+                items.append(ShelfItem(
+                    url: fileURL,
+                    displayName: fileURL.lastPathComponent,
+                    icon: icon,
+                    isTemporary: Self.isInTemporaryFolder(fileURL)
+                ))
                 added += 1
             }
-        }
-
-        // 2. Dropped image (e.g. from browser) when no file URLs were present
-        if added == 0, let image = NSImage(pasteboard: pb),
-           let tiff = image.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]),
-           let dir = tempDirectory {
-            let displayName = "Dropped-Image-\(Int(Date().timeIntervalSince1970)).png"
-            let fileURL = dir.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(displayName)")
-            if (try? png.write(to: fileURL, options: .atomic)) != nil {
-                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-                items.append(ShelfItem(url: fileURL, displayName: displayName, icon: image, isTemporary: true))
-                added += 1
+            if added > 0 {
+                refreshUI()
             }
+            return added > 0
         }
 
-        // 3. Dropped text / URL snippet
-        if added == 0, let str = pb.string(forType: .string), !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let dir = tempDirectory {
-            let preview = str.trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            let shortName = String(preview.prefix(24)).replacingOccurrences(of: "/", with: "-")
-            let fileName = "\(shortName.isEmpty ? "Snippet" : shortName).txt"
-            let fileURL = dir.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(fileName)")
-            if (try? Data(str.utf8).write(to: fileURL, options: .atomic)) != nil {
-                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-                let icon = NSWorkspace.shared.icon(for: .plainText)
-                items.append(ShelfItem(url: fileURL, displayName: fileName, icon: icon, isTemporary: true))
-                added += 1
-            }
+        // 2. Image data (e.g. from a browser), kept in its own format where possible
+        if let type = pb.availableType(from: Self.imageDataTypes), let data = pb.data(forType: type) {
+            let ext = UTType(type.rawValue)?.preferredFilenameExtension ?? "img"
+            save(.imageData(data), displayName: "Dropped-Image-\(Int(Date().timeIntervalSince1970)).\(ext)")
+            return true
+        }
+        if let type = pb.availableType(from: Self.convertibleImageTypes), let data = pb.data(forType: type) {
+            save(.convertedImage(data), displayName: "Dropped-Image-\(Int(Date().timeIntervalSince1970)).png")
+            return true
         }
 
-        if added > 0 {
-            refreshUI()
+        // 3. Text / URL snippet
+        if let text = pb.string(forType: .string), let fileName = Self.snippetFileName(for: text) {
+            save(.text(text), displayName: fileName)
             return true
         }
         return false
+    }
+
+    /// The file name for dropped text: its first words, or nil if it's only whitespace. Only the first 200
+    /// characters are looked at, so a drop of megabytes doesn't run the regex over all of it.
+    static func snippetFileName(for text: String) -> String? {
+        guard let start = text.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) else {
+            return nil
+        }
+        let head = String(text[start.lowerBound...].prefix(200))
+        let preview = head.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        let shortName = String(preview.prefix(24))
+            .trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "/", with: "-")
+        return "\(shortName.isEmpty ? "Snippet" : shortName).txt"
+    }
+
+    /// Writes a dropped image or text to the shelf's folder in the background, then adds it to the shelf.
+    private func save(_ content: DroppedContent, displayName: String) {
+        let url = Self.temporaryFolder.appendingPathComponent("\(UUID().uuidString.prefix(6))-\(displayName)")
+        let dropGeneration = generation
+        ioQueue.async { [weak self] in
+            let written = Self.write(content, to: url)
+            DispatchQueue.main.async {
+                guard let written else {
+                    HUDToast.show("Couldn't keep the dropped item")
+                    return
+                }
+                guard let self, self.generation == dropGeneration else {
+                    // The shelf was cleared while this was being written
+                    try? FileManager.default.removeItem(at: url)
+                    return
+                }
+                let icon = written.thumbnail.map { NSImage(cgImage: $0, size: .zero) }
+                    ?? NSWorkspace.shared.icon(forFile: url.path)
+                self.items.append(ShelfItem(url: url, displayName: displayName, icon: icon, isTemporary: true))
+                self.refreshUI()
+            }
+        }
+    }
+
+    private struct WrittenFile {
+        /// A small picture for the row, for images.
+        let thumbnail: CGImage?
+    }
+
+    /// Background queue. Writes the file (only this user may read it), or returns nil if it couldn't.
+    private static func write(_ content: DroppedContent, to url: URL) -> WrittenFile? {
+        let data: Data
+        switch content {
+        case .imageData(let raw):
+            data = raw
+        case .convertedImage(let raw):
+            guard let png = pngData(fromImageData: raw) else { return nil }
+            data = png
+        case .text(let text):
+            data = Data(text.utf8)
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: temporaryFolder,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: temporaryFolder.path)
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            return nil
+        }
+        if case .text = content {
+            return WrittenFile(thumbnail: nil)
+        }
+        return WrittenFile(thumbnail: thumbnail(of: data))
+    }
+
+    /// Background queue: NSImage also reads formats ImageIO can't (PDF); the result is rendered to PNG.
+    private static func pngData(fromImageData data: Data) -> Data? {
+        guard let image = NSImage(data: data),
+              let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff) else {
+            return nil
+        }
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    /// Decoded at icon size, so the full image is never kept in memory for the row.
+    private static func thumbnail(of data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 64
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     // MARK: - Actions & Table Drag-Out
@@ -388,21 +555,31 @@ final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     @objc private func clearShelf() {
-        for item in items where item.isTemporary {
-            try? FileManager.default.removeItem(at: item.url)
-        }
+        items.forEach(discardFile(of:))
         items.removeAll()
+        generation += 1 // Drops still being written are discarded rather than added after the clear
         refreshUI()
     }
 
     @objc private func removeSingleRow(_ sender: NSButton) {
         let row = sender.tag
         guard items.indices.contains(row) else { return }
-        let removed = items.remove(at: row)
-        if removed.isTemporary {
-            try? FileManager.default.removeItem(at: removed.url)
-        }
+        discardFile(of: items.remove(at: row))
         refreshUI()
+    }
+
+    /// After items were dragged into another app. Their files stay on disk until quit, because that app may
+    /// read them later or keep their path. Unless the shelf is locked, the items leave it.
+    private func finishDragOut(of ids: Set<UUID>) {
+        for item in items where ids.contains(item.id) && item.isTemporary {
+            handedOutURLs.insert(item.url)
+        }
+        guard !keepItemsAfterDragOut else { return }
+        items.removeAll { ids.contains($0.id) }
+        refreshUI()
+        if items.isEmpty {
+            close()
+        }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -415,23 +592,15 @@ final class DropShelfWindow: NSObject, NSTableViewDataSource, NSTableViewDelegat
         return items[row].url as NSURL
     }
 
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        .copy
-    }
-
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        defer { draggedOutIDs.removeAll() }
-        guard operation != [], !keepItemsAfterDragOut else { return }
-        let tempURLs = items.filter { draggedOutIDs.contains($0.id) && $0.isTemporary }.map(\.url)
-        items.removeAll { draggedOutIDs.contains($0.id) }
-        scheduleDeferredTempCleanup(for: tempURLs)
-        refreshUI()
-        if items.isEmpty {
-            close()
-        }
+        let ids = draggedOutIDs
+        draggedOutIDs.removeAll()
+        guard operation != [] else { return }
+        finishDragOut(of: ids)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard items.indices.contains(row) else { return nil }
         let item = items[row]
         let width = tableView.bounds.width
         let cell = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 30))

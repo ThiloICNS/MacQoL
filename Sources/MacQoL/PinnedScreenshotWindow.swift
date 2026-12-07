@@ -30,8 +30,9 @@ private final class PinnedPanel: NSPanel {
                 onCloseShortcut?()
                 return true
             default:
+                // Not swallowed: hand the keyboard back and let the shortcut go its normal way
                 onYieldFocus?()
-                return true
+                return false
             }
         }
         return super.performKeyEquivalent(with: event)
@@ -52,6 +53,8 @@ private final class PinContentView: NSView {
     var onHoverChanged: ((Bool) -> Void)?
     var onCopy: (() -> Void)?
     var onAppearanceChanged: (() -> Void)?
+    /// After the pin was dragged somewhere (not just clicked).
+    var onMoved: (() -> Void)?
 
     private var trackingArea: NSTrackingArea?
 
@@ -94,8 +97,14 @@ private final class PinContentView: NSView {
             onDoubleClick?()
             return
         }
-        window?.makeKey()
-        window?.performDrag(with: event)
+        guard let window else { return }
+        // A click gives the pin the keyboard (for ⌘C and ⌘W); a drag gives it back once the pin is moved
+        let startOrigin = window.frame.origin
+        window.makeKey()
+        window.performDrag(with: event)
+        if window.frame.origin != startOrigin {
+            onMoved?()
+        }
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -206,14 +215,19 @@ final class PinnedScreenshotWindow: NSObject {
         root.onAppearanceChanged = { [weak self] in
             self?.updateBorderAppearance()
         }
+        root.onMoved = { [weak self] in
+            self?.yieldKeyFocus()
+        }
 
         root.menu = buildContextMenu()
         panel.contentView = root
     }
 
+    /// Shows the pin without taking the keyboard: whatever is typed next still goes to the app in front.
+    /// Clicking the pin gives it the keyboard (⌘C copies it, ⌘W closes it).
     func show() {
-        panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(rootView)
+        panel.orderFrontRegardless()
         updateBorderAppearance()
     }
 

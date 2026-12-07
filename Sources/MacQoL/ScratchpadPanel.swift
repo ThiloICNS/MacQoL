@@ -22,31 +22,89 @@ private final class ScratchpadWindow: NSPanel {
 
 /// Persistent 3-page floating scratchpad (⌃⌥N) stored privately in Application Support.
 final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
-    static let shared = ScratchpadPanel()
+    static let shared = ScratchpadPanel(storageDirectory: ScratchpadPanel.defaultStorageDirectory)
+
+    /// Application Support/MacQoL, where `shared` keeps scratchpad.json.
+    static var defaultStorageDirectory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("MacQoL", isDirectory: true)
+    }
+
+    static let pageCount = 3
 
     private struct State: Codable {
         var pages: [String]
         var selectedIndex: Int
         var isFloating: Bool
+
+        init(pages: [String] = Array(repeating: "", count: ScratchpadPanel.pageCount),
+             selectedIndex: Int = 0,
+             isFloating: Bool = true) {
+            self.pages = pages
+            self.selectedIndex = selectedIndex
+            self.isFloating = isFloating
+        }
+
+        /// The notes themselves have to decode: a file without readable `pages` is set aside, never saved over.
+        /// Everything else falls back to its default, so a field added or changed later can't cost the notes.
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            pages = try container.decode([String].self, forKey: .pages)
+            selectedIndex = (try? container.decodeIfPresent(Int.self, forKey: .selectedIndex)) ?? 0
+            isFloating = (try? container.decodeIfPresent(Bool.self, forKey: .isFloating)) ?? true
+        }
+
+        /// At least one page per tab and a tab that exists.
+        func normalized() -> State {
+            var copy = self
+            while copy.pages.count < ScratchpadPanel.pageCount {
+                copy.pages.append("")
+            }
+            copy.selectedIndex = max(0, min(ScratchpadPanel.pageCount - 1, copy.selectedIndex))
+            return copy
+        }
     }
 
+    private let storageDirectory: URL?
+    private let frameAutosaveName: String?
+
     private var panel: ScratchpadWindow!
-    private var textView: NSTextView!
+    private(set) var textView: NSTextView!
     private var countLabel: NSTextField!
     private var pinButton: NSButton!
     private var tabButtons: [NSButton] = []
 
-    private var state = State(pages: ["", "", ""], selectedIndex: 0, isFloating: true)
+    private var state = State()
+    /// One undo history per note: the editor is shared, so with a single history ⌘Z after switching notes
+    /// replayed the other note's edits on this one.
+    private let undoManagers: [UndoManager] = (0..<ScratchpadPanel.pageCount).map { _ in UndoManager() }
     private var saveWorkItem: DispatchWorkItem?
     private let workQueue = DispatchQueue(label: "com.local.MacQoL.scratchpad", qos: .utility)
-    private weak var appToReactivate: NSRunningApplication?
+    /// Set when the notes file exists but could neither be read nor moved aside: saving would replace notes
+    /// that were never loaded, so nothing is saved this session.
+    private var isSavingBlocked = false
+    /// Said once, on the next show, when the saved notes couldn't be read.
+    private var pendingLoadWarning: String?
+
+    private let countQueue = DispatchQueue(label: "com.local.MacQoL.scratchpad.count", qos: .utility)
+    private var wordCountWorkItem: DispatchWorkItem?
+    private var wordCountGeneration = 0
+    private var lastWordCount = 0
+
+    /// Strong on purpose: NSWorkspace doesn't keep the instance alive, so a weak reference was already gone
+    /// when the panel hid. Cleared after use and whenever MacQoL loses focus.
+    private var appToReactivate: NSRunningApplication?
     private var localKeyMonitor: Any?
     private var resignObserver: NSObjectProtocol?
     private var isHiding = false
 
     private let tabColors: [NSColor] = [.systemBlue, .systemIndigo, .systemOrange]
 
-    private override init() {
+    /// `storageDirectory` holds scratchpad.json (`shared` uses Application Support/MacQoL). Tests pass a
+    /// temporary folder and no `frameAutosaveName`, so they never touch the real notes or window position.
+    init(storageDirectory: URL?, frameAutosaveName: String? = "MacQoLScratchpadWindow") {
+        self.storageDirectory = storageDirectory
+        self.frameAutosaveName = frameAutosaveName
         super.init()
         loadState()
         buildPanel()
@@ -57,6 +115,26 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         ) { [weak self] _ in
             self?.appToReactivate = nil
         }
+        // Undo and redo may not send textDidChange, so follow them here too
+        for manager in undoManagers {
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(undoManagerDidChangeText(_:)), name: .NSUndoManagerDidUndoChange, object: manager
+            )
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(undoManagerDidChangeText(_:)), name: .NSUndoManagerDidRedoChange, object: manager
+            )
+        }
+    }
+
+    deinit {
+        if let observer = resignObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        saveWorkItem?.cancel()
+        wordCountWorkItem?.cancel()
     }
 
     func toggle() {
@@ -79,6 +157,10 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         panel.orderFrontRegardless()
         panel.makeFirstResponder(textView)
         installKeyMonitor()
+        if let warning = pendingLoadWarning {
+            pendingLoadWarning = nil
+            HUDToast.show(warning, duration: 4)
+        }
     }
 
     func hide() {
@@ -86,24 +168,36 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         isHiding = true
         defer { isHiding = false }
         removeKeyMonitor()
-        flushPendingWrites()
-        let wasActive = NSApp.isActive
+        // Queued, not waited for: only flushPendingWrites (at quit) may block on the disk
+        if saveWorkItem != nil {
+            persistNow()
+        }
+        // Hand focus back only while MacQoL still has it, so a panel closed later never pulls an old app forward
+        let hasFocus = panel.isKeyWindow || NSApp.isActive
         let previousApp = appToReactivate
         appToReactivate = nil
         if panel.isVisible {
             panel.orderOut(nil)
         }
-        if wasActive, let app = previousApp, app != NSRunningApplication.current {
+        if hasFocus, let app = previousApp, app != NSRunningApplication.current {
             app.activate()
         }
     }
 
+    /// Saves anything pending and waits until it's on disk. Blocks the main thread: for quitting only.
     func flushPendingWrites() {
-        if saveWorkItem != nil {
+        if saveWorkItem != nil || textView.string != state.pages[state.selectedIndex] {
             persistNow()
         }
         workQueue.sync {}
     }
+
+    // MARK: - Read-only state (tests)
+
+    var notes: [String] { state.pages }
+    var selectedNoteIndex: Int { state.selectedIndex }
+    var isAlwaysOnTop: Bool { state.isFloating }
+    var panelWindow: NSWindow { panel }
 
     // MARK: - UI Construction
 
@@ -122,7 +216,9 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         panel.minSize = NSSize(width: 260, height: 200)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.delegate = self
-        panel.setFrameAutosaveName("MacQoLScratchpadWindow")
+        if let frameAutosaveName {
+            panel.setFrameAutosaveName(frameAutosaveName)
+        }
         panel.onEscapeOrCloseShortcut = { [weak self] in
             self?.hide()
         }
@@ -136,7 +232,7 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
         // Header controls (right of traffic lights)
         let headerY = rect.height - 32
-        for idx in 0..<3 {
+        for idx in 0..<Self.pageCount {
             let btn = NSButton(frame: NSRect(x: 82 + CGFloat(idx) * 56, y: headerY, width: 50, height: 22))
             btn.bezelStyle = .recessed
             btn.isBordered = true
@@ -215,7 +311,8 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         effect.addSubview(countLabel)
 
         panel.contentView = effect
-        refreshUIForCurrentState()
+        loadSelectedNoteIntoEditor()
+        refreshChrome()
     }
 
     private func positionIfFirstOpen() {
@@ -233,9 +330,18 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         panel?.level = state.isFloating ? .floating : .normal
     }
 
-    private func refreshUIForCurrentState() {
-        let idx = max(0, min(2, state.selectedIndex))
-        textView.string = state.pages[idx]
+    /// Puts the selected note in the editor. Only for a note switch (or the first load): replacing the text of
+    /// the note being edited would leave its undo history pointing at text that's gone.
+    private func loadSelectedNoteIntoEditor() {
+        textView.breakUndoCoalescing()
+        textView.string = state.pages[state.selectedIndex]
+        textView.breakUndoCoalescing()
+        updateCounts(wordCountDelay: 0)
+    }
+
+    /// Tab buttons and pin; leaves the text alone.
+    private func refreshChrome() {
+        let idx = state.selectedIndex
         for (i, btn) in tabButtons.enumerated() {
             btn.contentTintColor = (i == idx) ? tabColors[i] : .secondaryLabelColor
             btn.state = (i == idx) ? .on : .off
@@ -243,27 +349,72 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let symbol = state.isFloating ? "pin.fill" : "pin"
         pinButton.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Pin")
         pinButton.contentTintColor = state.isFloating ? .controlAccentColor : .secondaryLabelColor
-        updateCounts()
     }
 
-    private func updateCounts() {
-        let str = textView.string
-        let chars = str.count
-        let words = str.split { $0.isWhitespace || $0.isNewline }.count
+    /// Characters at once (the text storage knows its length); words off the main thread once typing pauses,
+    /// since counting them walks the whole note.
+    private func updateCounts(wordCountDelay: TimeInterval = 0.3) {
+        renderCountLabel()
+        scheduleWordCount(after: wordCountDelay)
+    }
+
+    private func renderCountLabel() {
+        let chars = textView.textStorage?.length ?? 0
+        let words = lastWordCount
         countLabel.stringValue = "\(words) \(words == 1 ? "word" : "words") · \(chars) chars   (⌘1–3 switch notes · ⎋ hide)"
+    }
+
+    private func scheduleWordCount(after delay: TimeInterval) {
+        wordCountWorkItem?.cancel()
+        wordCountGeneration += 1
+        let generation = wordCountGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            // Bridging copies the text storage's string, so the count works on a snapshot
+            let text = self.textView.string
+            self.countQueue.async { [weak self] in
+                let words = ScratchpadPanel.countWords(in: text)
+                DispatchQueue.main.async {
+                    guard let self, generation == self.wordCountGeneration else { return }
+                    self.lastWordCount = words
+                    self.renderCountLabel()
+                }
+            }
+        }
+        wordCountWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Runs of non-whitespace, as splitting on whitespace and newlines would count them, without allocating.
+    static func countWords(in text: String) -> Int {
+        var count = 0
+        var inWord = false
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isWhitespace {
+                inWord = false
+            } else if !inWord {
+                inWord = true
+                count += 1
+            }
+        }
+        return count
     }
 
     // MARK: - Actions & Delegates
 
     @objc private func selectTabButton(_ sender: NSButton) {
-        switchToTab(sender.tag)
+        selectNote(sender.tag)
     }
 
-    private func switchToTab(_ index: Int) {
-        guard (0..<3).contains(index), index != state.selectedIndex else { return }
+    /// Shows note `index` (0–2). Each note keeps its own text and undo history.
+    func selectNote(_ index: Int) {
+        guard (0..<Self.pageCount).contains(index), index != state.selectedIndex else { return }
         state.pages[state.selectedIndex] = textView.string
+        // Close the typing still open in this note's history before the next note's becomes current
+        textView.breakUndoCoalescing()
         state.selectedIndex = index
-        refreshUIForCurrentState()
+        loadSelectedNoteIntoEditor()
+        refreshChrome()
         schedulePersist()
     }
 
@@ -282,14 +433,37 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
     @objc private func toggleAlwaysOnTop() {
         state.isFloating.toggle()
         applyWindowLevel()
-        refreshUIForCurrentState()
+        refreshChrome()
         schedulePersist()
     }
 
     func textDidChange(_ notification: Notification) {
+        editorTextDidChange()
+    }
+
+    @objc private func undoManagerDidChangeText(_ notification: Notification) {
+        guard (notification.object as? UndoManager) === currentUndoManager else { return }
+        editorTextDidChange()
+    }
+
+    private func editorTextDidChange() {
         state.pages[state.selectedIndex] = textView.string
         updateCounts()
         schedulePersist()
+    }
+
+    private var currentUndoManager: UndoManager {
+        undoManagers[state.selectedIndex]
+    }
+
+    /// The editor's undo history is the selected note's.
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        currentUndoManager
+    }
+
+    /// Edit ▸ Undo may ask the window rather than the editor: same history.
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? {
+        currentUndoManager
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -303,9 +477,9 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if mods == .command {
                 switch event.charactersIgnoringModifiers {
-                case "1": self.switchToTab(0); return nil
-                case "2": self.switchToTab(1); return nil
-                case "3": self.switchToTab(2); return nil
+                case "1": self.selectNote(0); return nil
+                case "2": self.selectNote(1); return nil
+                case "3": self.selectNote(2); return nil
                 default: break
                 }
             }
@@ -323,14 +497,12 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
     // MARK: - Persistence
 
     private lazy var storageURL: URL? = {
-        guard let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
-            return nil
-        }
-        let dir = appSupport.appendingPathComponent("MacQoL", isDirectory: true)
+        guard let dir = storageDirectory else { return nil }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         let file = dir.appendingPathComponent("scratchpad.json")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         return file
     }()
 
@@ -343,29 +515,59 @@ final class ScratchpadPanel: NSObject, NSTextViewDelegate, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
+    /// Snapshots the notes (main thread) and writes them on the serial work queue.
     private func persistNow() {
         saveWorkItem?.cancel()
         saveWorkItem = nil
-        guard let url = storageURL else { return }
+        guard let url = storageURL, !isSavingBlocked else { return }
+        // Undo and redo may not send textDidChange: take the editor's text as it is now
+        state.pages[state.selectedIndex] = textView.string
         let snapshot = state
         workQueue.async {
-            if let data = try? JSONEncoder().encode(snapshot) {
-                try? data.write(to: url, options: .atomic)
-                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            }
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? data.write(to: url, options: .atomic)
+            // An atomic write replaces the file, so restrict it again after every write
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         }
     }
 
     private func loadState() {
-        guard let url = storageURL,
-              let data = try? Data(contentsOf: url),
-              var decoded = try? JSONDecoder().decode(State.self, from: data) else {
+        guard let url = storageURL else { return }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            // No file yet is a first run. One that exists but can't be read must not be saved over.
+            if FileManager.default.fileExists(atPath: url.path) {
+                setAsideUnreadableFile(at: url)
+            }
             return
         }
-        while decoded.pages.count < 3 {
-            decoded.pages.append("")
+        guard let decoded = try? JSONDecoder().decode(State.self, from: data) else {
+            setAsideUnreadableFile(at: url)
+            return
         }
-        decoded.selectedIndex = max(0, min(2, decoded.selectedIndex))
-        state = decoded
+        state = decoded.normalized()
+    }
+
+    /// Moves a notes file this version can't read out of the way rather than overwrite it with the next save.
+    /// Each one gets a name of its own, so an earlier set-aside file is never replaced.
+    private func setAsideUnreadableFile(at url: URL) {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        let stamp = Int(Date().timeIntervalSince1970)
+        var target = dir.appendingPathComponent("scratchpad.unreadable-\(stamp).json")
+        var suffix = 2
+        while fm.fileExists(atPath: target.path) {
+            target = dir.appendingPathComponent("scratchpad.unreadable-\(stamp)-\(suffix).json")
+            suffix += 1
+        }
+        do {
+            try fm.moveItem(at: url, to: target)
+            pendingLoadWarning = "Scratchpad couldn't read its notes and kept the file aside"
+        } catch {
+            isSavingBlocked = true
+            pendingLoadWarning = "Scratchpad can't read its notes file, so it won't save"
+        }
     }
 }

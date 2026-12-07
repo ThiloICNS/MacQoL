@@ -13,7 +13,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var model: SettingsModel?
     /// The app that was in front before Settings opened; it gets focus back when Settings closes while active.
-    private weak var appToReactivate: NSRunningApplication?
+    /// Held strongly: NSWorkspace doesn't keep the app object it hands out alive, so a weak reference is
+    /// already nil by the time Settings closes. Cleared after use.
+    private var appToReactivate: NSRunningApplication?
     private var resignObserver: NSObjectProtocol?
 
     /// The window's size when there's room for it; on smaller screens it starts smaller and its form scrolls.
@@ -257,8 +259,11 @@ final class SettingsModel: ObservableObject {
     func saveCurrentLayout() {
         let name = newLayoutName.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetName = name.isEmpty ? "Workspace \(layouts.count + 1)" : name
-        if WorkspaceManager.shared.captureCurrent(name: targetName) != nil {
-            newLayoutName = ""
+        // The windows are read off the main thread; clear the name once the layout is actually saved
+        WorkspaceManager.shared.captureCurrent(name: targetName) { [weak self] snapshot in
+            if snapshot != nil {
+                self?.newLayoutName = ""
+            }
         }
     }
 

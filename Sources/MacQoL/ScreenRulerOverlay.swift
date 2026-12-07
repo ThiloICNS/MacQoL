@@ -1,45 +1,148 @@
 import Cocoa
 
-/// RGBA8 copy of the screen snapshot for fast pixel reads (row 0 = top of the screen).
-private struct PixelBuffer {
-    let width: Int
-    let height: Int
-    private let bytes: [UInt8]
+extension ScreenRulerOverlay {
+    /// RGBA8 copy of the screen snapshot for fast pixel reads (row 0 = top of the screen).
+    struct PixelBuffer {
+        let width: Int
+        let height: Int
+        private let bytes: [UInt8]
 
-    init?(cgImage: CGImage) {
-        let w = cgImage.width
-        let h = cgImage.height
-        guard w > 0, h > 0 else { return nil }
-        var data = [UInt8](repeating: 0, count: w * h * 4)
-        let ok = data.withUnsafeMutableBytes { buffer -> Bool in
-            guard let ctx = CGContext(
-                data: buffer.baseAddress,
-                width: w,
-                height: h,
-                bitsPerComponent: 8,
-                bytesPerRow: w * 4,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else {
-                return false
+        init?(cgImage: CGImage) {
+            let w = cgImage.width
+            let h = cgImage.height
+            guard w > 0, h > 0 else { return nil }
+            var data = [UInt8](repeating: 0, count: w * h * 4)
+            let ok = data.withUnsafeMutableBytes { buffer -> Bool in
+                guard let ctx = CGContext(
+                    data: buffer.baseAddress,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: w * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else {
+                    return false
+                }
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
             }
-            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
-            return true
+            guard ok else { return nil }
+            width = w
+            height = h
+            bytes = data
         }
-        guard ok else { return nil }
-        width = w
-        height = h
-        bytes = data
+
+        /// Sum of absolute RGB differences between two pixels.
+        @inline(__always)
+        func difference(_ x1: Int, _ y1: Int, _ x2: Int, _ y2: Int) -> Int {
+            let a = (y1 * width + x1) * 4
+            let b = (y2 * width + x2) * 4
+            return abs(Int(bytes[a]) - Int(bytes[b]))
+                + abs(Int(bytes[a + 1]) - Int(bytes[b + 1]))
+                + abs(Int(bytes[a + 2]) - Int(bytes[b + 2]))
+        }
     }
 
-    /// Sum of absolute RGB differences between two pixels.
-    @inline(__always)
-    func difference(_ x1: Int, _ y1: Int, _ x2: Int, _ y2: Int) -> Int {
-        let a = (y1 * width + x1) * 4
-        let b = (y2 * width + x2) * 4
-        return abs(Int(bytes[a]) - Int(bytes[b]))
-            + abs(Int(bytes[a + 1]) - Int(bytes[b + 1]))
-            + abs(Int(bytes[a + 2]) - Int(bytes[b + 2]))
+    /// A measurement: the size in points as shown, and the exact size in screen pixels, which ⌥-click copies.
+    /// (101 px on a 2× screen is 50.5 pt: rounding to points first and scaling back would give 102 px.)
+    struct Reading: Equatable {
+        let widthPt: CGFloat
+        let heightPt: CGFloat
+        let widthPx: Int
+        let heightPx: Int
+
+        private var roundedPoints: (width: Int, height: Int) {
+            (max(1, Int(widthPt.rounded())), max(1, Int(heightPt.rounded())))
+        }
+
+        /// The label next to the cursor.
+        var label: String {
+            let pt = roundedPoints
+            return "\(pt.width) × \(pt.height) pt  (\(widthPx) × \(heightPx) px)"
+        }
+
+        /// What a click copies: points, or with ⌥ the measured pixels.
+        func clipboardText(usePixels: Bool) -> String {
+            if usePixels {
+                return "\(widthPx) × \(heightPx) px"
+            }
+            let pt = roundedPoints
+            return "\(pt.width) × \(pt.height) pt"
+        }
+    }
+
+    /// The edges found around a point (view coordinates) and the reading between them.
+    struct EdgeSpan {
+        let left: CGFloat
+        let right: CGFloat
+        let bottom: CGFloat
+        let top: CGFloat
+        let reading: Reading
+    }
+
+    /// Walks out from `viewPt` along its row and column until the color differs from the pixel under it by
+    /// `threshold`. The view shows the whole snapshot, so view points map linearly to snapshot pixels.
+    static func edgeSpan(in px: PixelBuffer, viewSize: CGSize, at viewPt: NSPoint, threshold: Int = 36) -> EdgeSpan? {
+        guard viewSize.width > 0, viewSize.height > 0 else { return nil }
+        let pxW = px.width
+        let pxH = px.height
+        let x = min(max(viewPt.x, 0), viewSize.width)
+        let y = min(max(viewPt.y, 0), viewSize.height)
+        let cx = max(0, min(pxW - 1, Int((x / viewSize.width) * CGFloat(pxW))))
+        // Pixel row 0 is the top; view y = 0 is the bottom
+        let cy = max(0, min(pxH - 1, Int(((viewSize.height - y) / viewSize.height) * CGFloat(pxH))))
+
+        var leftPx = cx
+        while leftPx > 0, px.difference(cx, cy, leftPx - 1, cy) < threshold { leftPx -= 1 }
+        var rightPx = cx
+        while rightPx < pxW - 1, px.difference(cx, cy, rightPx + 1, cy) < threshold { rightPx += 1 }
+        var topPx = cy
+        while topPx > 0, px.difference(cx, cy, cx, topPx - 1) < threshold { topPx -= 1 }
+        var bottomPx = cy
+        while bottomPx < pxH - 1, px.difference(cx, cy, cx, bottomPx + 1) < threshold { bottomPx += 1 }
+
+        let ptPerPxX = viewSize.width / CGFloat(pxW)
+        let ptPerPxY = viewSize.height / CGFloat(pxH)
+        let widthPx = rightPx - leftPx + 1
+        let heightPx = bottomPx - topPx + 1
+
+        return EdgeSpan(
+            left: CGFloat(leftPx) * ptPerPxX,
+            right: CGFloat(rightPx + 1) * ptPerPxX,
+            bottom: viewSize.height - CGFloat(bottomPx + 1) * ptPerPxY,
+            top: viewSize.height - CGFloat(topPx) * ptPerPxY,
+            reading: Reading(
+                widthPt: CGFloat(widthPx) * ptPerPxX,
+                heightPt: CGFloat(heightPx) * ptPerPxY,
+                widthPx: widthPx,
+                heightPx: heightPx
+            )
+        )
+    }
+
+    /// A dragged rectangle (view points), converted with the snapshot's own pixels per point.
+    static func dragReading(
+        from start: NSPoint,
+        to end: NSPoint,
+        viewSize: CGSize,
+        pixels: PixelBuffer?,
+        fallbackScale: CGFloat
+    ) -> Reading {
+        let widthPt = abs(end.x - start.x)
+        let heightPt = abs(end.y - start.y)
+        var pxPerPtX = fallbackScale
+        var pxPerPtY = fallbackScale
+        if let pixels, viewSize.width > 0, viewSize.height > 0 {
+            pxPerPtX = CGFloat(pixels.width) / viewSize.width
+            pxPerPtY = CGFloat(pixels.height) / viewSize.height
+        }
+        return Reading(
+            widthPt: widthPt,
+            heightPt: heightPt,
+            widthPx: max(1, Int((widthPt * pxPerPtX).rounded())),
+            heightPx: max(1, Int((heightPt * pxPerPtY).rounded()))
+        )
     }
 }
 
@@ -51,22 +154,16 @@ private final class RulerPanel: NSPanel {
 
 /// Transparent drawing layer on top of the frozen screenshot (which sits in an NSImageView below, so a
 /// mouse move only redraws the measurement lines, not the whole screen).
-private final class RulerCanvasView: NSView {
-    var pixels: PixelBuffer?
+final class RulerCanvasView: NSView {
+    var pixels: ScreenRulerOverlay.PixelBuffer?
+    /// Pixels per point when there's no snapshot to take it from.
     var scaleFactor: CGFloat = 2.0
 
-    var onFinishMeasurement: ((_ widthPt: Int, _ heightPt: Int, _ usePixels: Bool) -> Void)?
+    var onFinishMeasurement: ((_ reading: ScreenRulerOverlay.Reading, _ usePixels: Bool) -> Void)?
     var onCancel: (() -> Void)?
 
-    private struct EdgeSpan {
-        let left: CGFloat
-        let right: CGFloat
-        let bottom: CGFloat
-        let top: CGFloat
-    }
-
     private var hoverPoint: NSPoint?
-    private var hoverSpan: EdgeSpan?
+    private var hoverSpan: ScreenRulerOverlay.EdgeSpan?
     private var dragStart: NSPoint?
     private var dragCurrent: NSPoint?
     private var trackingArea: NSTrackingArea?
@@ -130,13 +227,9 @@ private final class RulerCanvasView: NSView {
         let usePixels = event.modifierFlags.contains(.option)
 
         if let start = dragStart, hypot(pt.x - start.x, pt.y - start.y) >= 4 {
-            let w = Int(abs(pt.x - start.x).rounded())
-            let h = Int(abs(pt.y - start.y).rounded())
-            onFinishMeasurement?(max(1, w), max(1, h), usePixels)
-        } else if let edges = raycastEdges(at: pt) {
-            let w = Int((edges.right - edges.left).rounded())
-            let h = Int((edges.top - edges.bottom).rounded())
-            onFinishMeasurement?(max(1, w), max(1, h), usePixels)
+            onFinishMeasurement?(dragReading(from: start, to: pt), usePixels)
+        } else if let span = raycastEdges(at: pt) {
+            onFinishMeasurement?(span.reading, usePixels)
         } else {
             onCancel?()
         }
@@ -144,33 +237,13 @@ private final class RulerCanvasView: NSView {
 
     // MARK: - Smart Contrast Edge Raycast
 
-    private func raycastEdges(at viewPt: NSPoint) -> EdgeSpan? {
-        guard let px = pixels, bounds.width > 0, bounds.height > 0 else { return nil }
-        let pxW = px.width
-        let pxH = px.height
-        let cx = max(0, min(pxW - 1, Int((viewPt.x / bounds.width) * CGFloat(pxW))))
-        // Pixel row 0 is the top; view y = 0 is the bottom
-        let cy = max(0, min(pxH - 1, Int(((bounds.height - viewPt.y) / bounds.height) * CGFloat(pxH))))
-        let threshold = 36
+    private func raycastEdges(at viewPt: NSPoint) -> ScreenRulerOverlay.EdgeSpan? {
+        guard let pixels else { return nil }
+        return ScreenRulerOverlay.edgeSpan(in: pixels, viewSize: bounds.size, at: viewPt)
+    }
 
-        var leftPx = cx
-        while leftPx > 0, px.difference(cx, cy, leftPx - 1, cy) < threshold { leftPx -= 1 }
-        var rightPx = cx
-        while rightPx < pxW - 1, px.difference(cx, cy, rightPx + 1, cy) < threshold { rightPx += 1 }
-        var topPx = cy
-        while topPx > 0, px.difference(cx, cy, cx, topPx - 1) < threshold { topPx -= 1 }
-        var bottomPx = cy
-        while bottomPx < pxH - 1, px.difference(cx, cy, cx, bottomPx + 1) < threshold { bottomPx += 1 }
-
-        let toPtX = bounds.width / CGFloat(pxW)
-        let toPtY = bounds.height / CGFloat(pxH)
-
-        return EdgeSpan(
-            left: CGFloat(leftPx) * toPtX,
-            right: CGFloat(rightPx + 1) * toPtX,
-            bottom: bounds.height - CGFloat(bottomPx + 1) * toPtY,
-            top: bounds.height - CGFloat(topPx) * toPtY
-        )
+    private func dragReading(from start: NSPoint, to end: NSPoint) -> ScreenRulerOverlay.Reading {
+        ScreenRulerOverlay.dragReading(from: start, to: end, viewSize: bounds.size, pixels: pixels, fallbackScale: scaleFactor)
     }
 
     // MARK: - Drawing
@@ -195,7 +268,7 @@ private final class RulerCanvasView: NSView {
             accent.setStroke()
             path.stroke()
 
-            labelText = label(widthPt: rect.width, heightPt: rect.height)
+            labelText = dragReading(from: s, to: c).label
             anchorPoint = c
         } else if let pt = hoverPoint, let span = hoverSpan {
             accent.setStroke()
@@ -220,21 +293,13 @@ private final class RulerCanvasView: NSView {
             vLine.line(to: NSPoint(x: pt.x + 5, y: span.top))
             vLine.stroke()
 
-            labelText = label(widthPt: span.right - span.left, heightPt: span.top - span.bottom)
+            labelText = span.reading.label
             anchorPoint = pt
         }
 
         if let text = labelText, let pt = anchorPoint {
             drawHUDPill(text: text, near: pt)
         }
-    }
-
-    private func label(widthPt: CGFloat, heightPt: CGFloat) -> String {
-        let wPt = Int(widthPt.rounded())
-        let hPt = Int(heightPt.rounded())
-        let wPx = Int((widthPt * scaleFactor).rounded())
-        let hPx = Int((heightPt * scaleFactor).rounded())
-        return "\(wPt) × \(hPt) pt  (\(wPx) × \(hPx) px)"
     }
 
     private func drawHUDPill(text: String, near pt: NSPoint) {
@@ -265,15 +330,24 @@ private final class RulerCanvasView: NSView {
     }
 }
 
-/// Interactive screen ruler (⇧⌘7): hover to measure contrast edges or drag a box; click/release copies the size.
+/// Interactive screen ruler (⌃⌥M): hover to measure contrast edges or drag a box; click/release copies the size.
 final class ScreenRulerOverlay {
     static let shared = ScreenRulerOverlay()
+
+    /// `screencapture` gets this long. A hung capture would otherwise keep `isStarting` set, and with it
+    /// MacQoL's own click features off (EventManager skips them while measuring).
+    private static let captureTimeout: TimeInterval = 5
+    private static let permissionHint = "Allow MacQoL in Privacy & Security → Screen Recording"
 
     private var panel: RulerPanel?
     private var isStarting = false
     private var cursorPushed = false
     private var resignObserver: NSObjectProtocol?
-    private weak var previousApp: NSRunningApplication?
+    /// Strong on purpose: NSWorkspace doesn't keep the instance alive, so a weak reference was already gone
+    /// when the ruler closed. Cleared after use.
+    private var previousApp: NSRunningApplication?
+    /// Screen Recording looked off when this measurement started: say so once the overlay is gone.
+    private var permissionHintPending = false
 
     var isMeasuring: Bool {
         panel != nil || isStarting
@@ -304,37 +378,75 @@ final class ScreenRulerOverlay {
                 .appendingPathComponent("macqol_ruler_\(UUID().uuidString).png")
 
             DispatchQueue.global(qos: .userInitiated).async {
-                defer { try? FileManager.default.removeItem(at: tempURL) }
-                let rectArg = "\(Int(screenQuartzRect.minX)),\(Int(screenQuartzRect.minY)),\(Int(screenQuartzRect.width)),\(Int(screenQuartzRect.height))"
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                proc.arguments = ["-x", "-R", rectArg, tempURL.path]
-
+                // Only a warning: the check can be wrong (it may stay false until MacQoL restarts after access
+                // was granted), and a capture that works must not be blocked
+                let mayLackPermission = !CGPreflightScreenCaptureAccess()
+                let outcome = Self.captureScreen(quartzRect: screenQuartzRect, to: tempURL)
                 var image: NSImage?
                 var pixels: PixelBuffer?
-                if (try? proc.run()) != nil {
-                    proc.waitUntilExit()
-                    if proc.terminationStatus == 0,
-                       let data = try? Data(contentsOf: tempURL),
-                       let rep = NSBitmapImageRep(data: data),
-                       let cg = rep.cgImage {
-                        let img = NSImage(size: screenAppKitFrame.size)
-                        img.addRepresentation(rep)
-                        image = img
-                        pixels = PixelBuffer(cgImage: cg)
-                    }
+                if case .captured(let rep) = outcome, let cg = rep.cgImage {
+                    let img = NSImage(size: screenAppKitFrame.size)
+                    img.addRepresentation(rep)
+                    image = img
+                    pixels = PixelBuffer(cgImage: cg)
                 }
 
                 DispatchQueue.main.async {
                     self.isStarting = false
                     guard let image, let pixels else {
-                        HUDToast.show("Screen Ruler needs Screen Recording permission")
+                        self.previousApp = nil
+                        if case .timedOut = outcome {
+                            HUDToast.show("Screen Ruler: the screen capture timed out")
+                        } else {
+                            HUDToast.show(mayLackPermission ? Self.permissionHint : "Screen Ruler couldn't capture the screen")
+                        }
                         return
                     }
+                    // Not shown now: a toast sits beneath the overlay (and one shown before capturing would have
+                    // been frozen into the snapshot), so the hint follows when the overlay closes
+                    self.permissionHintPending = mayLackPermission
                     self.presentOverlay(on: screenAppKitFrame, image: image, pixels: pixels, scale: scale)
                 }
             }
         }
+    }
+
+    private enum CaptureOutcome {
+        case captured(NSBitmapImageRep)
+        case failed
+        case timedOut
+    }
+
+    /// Blocking, so call it off the main thread: `screencapture` of `quartzRect`, stopped after `captureTimeout`.
+    private static func captureScreen(quartzRect: CGRect, to tempURL: URL) -> CaptureOutcome {
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let rectArg = "\(Int(quartzRect.minX)),\(Int(quartzRect.minY)),\(Int(quartzRect.width)),\(Int(quartzRect.height))"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        proc.arguments = ["-x", "-R", rectArg, tempURL.path]
+        let exited = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in exited.signal() }
+
+        do {
+            try proc.run()
+        } catch {
+            return .failed
+        }
+        if exited.wait(timeout: .now() + captureTimeout) == .timedOut {
+            proc.terminate()
+            if exited.wait(timeout: .now() + 1) == .timedOut {
+                kill(proc.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 1)
+            }
+            return .timedOut
+        }
+
+        guard proc.terminationStatus == 0,
+              let data = try? Data(contentsOf: tempURL),
+              let rep = NSBitmapImageRep(data: data) else {
+            return .failed
+        }
+        return .captured(rep)
     }
 
     private func presentOverlay(on frame: CGRect, image: NSImage, pixels: PixelBuffer, scale: CGFloat) {
@@ -363,20 +475,8 @@ final class ScreenRulerOverlay {
         canvas.pixels = pixels
         canvas.scaleFactor = scale
         canvas.autoresizingMask = [.width, .height]
-        canvas.onFinishMeasurement = { [weak self] wPt, hPt, usePixels in
-            let text: String
-            if usePixels {
-                let wPx = Int((CGFloat(wPt) * scale).rounded())
-                let hPx = Int((CGFloat(hPt) * scale).rounded())
-                text = "\(wPx) × \(hPx) px"
-            } else {
-                text = "\(wPt) × \(hPt) pt"
-            }
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setString(text, forType: .string)
-            self?.close()
-            HUDToast.show("✓ Copied \(text)")
+        canvas.onFinishMeasurement = { [weak self] reading, usePixels in
+            self?.finishMeasurement(copying: reading.clipboardText(usePixels: usePixels))
         }
         canvas.onCancel = { [weak self] in
             self?.close()
@@ -399,12 +499,35 @@ final class ScreenRulerOverlay {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.close()
+            // Another app has focus now: don't pull the previous one in front of it
+            self?.close(handingBackFocus: false)
+        }
+    }
+
+    private func finishMeasurement(copying text: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        let showPermissionHint = permissionHintPending
+        permissionHintPending = false
+        close()
+        HUDToast.show("✓ Copied \(text)")
+        if showPermissionHint {
+            // After the confirmation, which a second toast would otherwise replace at once
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.7) {
+                HUDToast.show(Self.permissionHint, duration: 3)
+            }
         }
     }
 
     func close() {
+        close(handingBackFocus: true)
+    }
+
+    private func close(handingBackFocus: Bool) {
         guard let win = panel else { return }
+        // Decided before the overlay goes: focus is only handed back while MacQoL still has it
+        let hasFocus = win.isKeyWindow || NSApp.isActive
         panel = nil
         if let observer = resignObserver {
             NotificationCenter.default.removeObserver(observer)
@@ -415,9 +538,14 @@ final class ScreenRulerOverlay {
             cursorPushed = false
         }
         win.orderOut(nil)
-        if let app = previousApp, app != NSRunningApplication.current {
+        let app = previousApp
+        previousApp = nil
+        if handingBackFocus, hasFocus, let app, app != NSRunningApplication.current {
             app.activate()
         }
-        previousApp = nil
+        if permissionHintPending {
+            permissionHintPending = false
+            HUDToast.show(Self.permissionHint, duration: 3)
+        }
     }
 }
