@@ -296,9 +296,14 @@ final class SettingsModel: ObservableObject {
             return "Add ⌘ or ⌃: ⌥ and ⌥⇧ alone are needed for typing and text editing"
         }
         if let other = HotkeyAction.allCases.first(where: { $0 != action && Settings.shared.shortcut(for: $0) == combo }) {
-            return "\(combo.displayString) is already used by “\(other.title)”"
+            return "\(combo.displayString) is already used by “\(name(of: other))”"
         }
         return nil
+    }
+
+    /// What Settings calls an action: an app shortcut goes by its app.
+    private func name(of action: HotkeyAction) -> String {
+        Settings.shared.app(for: action).map { Self.appInfo(for: $0).name } ?? action.title
     }
 
     func setShortcut(_ combo: KeyCombo?, for action: HotkeyAction) {
@@ -333,7 +338,14 @@ final class SettingsModel: ObservableObject {
         if let rejection, rejection.action == action {
             return Note(text: rejection.message, isProblem: true)
         }
-        return standingNote(for: action)
+        if let note = standingNote(for: action) {
+            return note
+        }
+        // Not a standing note, which would count the shortcut as inactive in Diagnostics
+        if let app = Settings.shared.app(for: action), Settings.shared.excludedBundleIDs.contains(app) {
+            return Note(text: "Excluded app: its shortcut can’t take you back", isProblem: false)
+        }
+        return nil
     }
 
     /// The note about the shortcut as it is, without a combination just refused while recording.
@@ -348,6 +360,59 @@ final class SettingsModel: ObservableObject {
             return Note(text: "Couldn’t register: another app may use this shortcut", isProblem: true)
         }
         return nil
+    }
+
+    // MARK: App shortcuts
+
+    struct AppShortcut: Identifiable {
+        let action: HotkeyAction
+        let app: AppInfo
+        var id: HotkeyAction { action }
+    }
+
+    var appShortcuts: [AppShortcut] {
+        HotkeyAction.appShortcuts.compactMap { action in
+            Settings.shared.app(for: action).map { AppShortcut(action: action, app: Self.appInfo(for: $0)) }
+        }
+    }
+
+    /// The first app shortcut without an app.
+    private var freeAppShortcut: HotkeyAction? {
+        HotkeyAction.appShortcuts.first { Settings.shared.app(for: $0) == nil }
+    }
+
+    var canAddAppShortcut: Bool {
+        freeAppShortcut != nil
+    }
+
+    private var appsWithShortcut: Set<String> {
+        Set(HotkeyAction.appShortcuts.compactMap { Settings.shared.app(for: $0) })
+    }
+
+    var runningAppsWithoutShortcut: [AppInfo] {
+        runningApps(except: appsWithShortcut)
+    }
+
+    func addAppShortcuts(_ bundleIDs: [String]) {
+        rejection = nil
+        for id in bundleIDs where id != Bundle.main.bundleIdentifier && !appsWithShortcut.contains(id) {
+            guard let action = freeAppShortcut else {
+                HUDToast.show("Only \(HotkeyAction.appShortcuts.count) apps can have a shortcut")
+                return
+            }
+            Settings.shared.setApp(id, for: action)
+        }
+    }
+
+    func removeAppShortcut(_ action: HotkeyAction) {
+        rejection = nil
+        Settings.shared.setApp(nil, for: action)
+    }
+
+    func chooseAppsForShortcuts() {
+        chooseApps(title: "Choose Apps for Shortcuts", prompt: "Add") { [weak self] in
+            self?.addAppShortcuts($0)
+        }
     }
 
     // MARK: Layouts (Workspaces)
@@ -375,7 +440,11 @@ final class SettingsModel: ObservableObject {
 
     /// Regular apps that are running and not excluded yet, for the Add menu.
     var runningAppsToAdd: [AppInfo] {
-        let excluded = Set(Settings.shared.excludedBundleIDs)
+        runningApps(except: Set(Settings.shared.excludedBundleIDs))
+    }
+
+    /// The regular apps that are running, by name, without MacQoL and those in `excluded`.
+    private func runningApps(except excluded: Set<String>) -> [AppInfo] {
         var seen = Set<String>()
         return NSWorkspace.shared.runningApplications
             .compactMap { app -> AppInfo? in
@@ -404,16 +473,23 @@ final class SettingsModel: ObservableObject {
     }
 
     func chooseAppsToExclude() {
+        chooseApps(title: "Choose Apps to Exclude", prompt: "Exclude") { [weak self] in
+            self?.addExcluded($0)
+        }
+    }
+
+    /// Asks for apps in an open panel and hands on their bundle identifiers, unless it's cancelled.
+    private func chooseApps(title: String, prompt: String, then use: @escaping ([String]) -> Void) {
         let panel = NSOpenPanel()
-        panel.title = "Choose Apps to Exclude"
-        panel.prompt = "Exclude"
+        panel.title = title
+        panel.prompt = prompt
         panel.allowedContentTypes = [.application]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK else { return }
-            self?.addExcluded(panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier })
+            use(panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier })
         }
         if let window = hostWindow {
             // Attached to the Settings window rather than floating free
@@ -592,9 +668,13 @@ private struct ShortcutSettingsView: View {
     var body: some View {
         Form {
             ForEach(HotkeyAction.Group.allCases, id: \.self) { group in
-                Section(group.title) {
-                    ForEach(HotkeyAction.allCases.filter { $0.group == group }, id: \.self) { action in
-                        ShortcutRow(model: model, action: action)
+                if group == .apps {
+                    AppShortcutsSection(model: model)
+                } else {
+                    Section(group.title) {
+                        ForEach(HotkeyAction.allCases.filter { $0.group == group }, id: \.self) { action in
+                            ShortcutRow(model: model, action: action)
+                        }
                     }
                 }
             }
@@ -614,30 +694,85 @@ private struct ShortcutSettingsView: View {
     }
 }
 
+/// The apps that have a shortcut of their own. Only these rows can be added and removed.
+private struct AppShortcutsSection: View {
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Section {
+            ForEach(model.appShortcuts) { shortcut in
+                ShortcutRow(model: model, action: shortcut.action, app: shortcut.app)
+            }
+            HStack {
+                Menu("Add App") {
+                    ForEach(model.runningAppsWithoutShortcut) { app in
+                        Button(app.name) {
+                            model.addAppShortcuts([app.id])
+                        }
+                    }
+                    Divider()
+                    Button("Choose from Applications…") {
+                        model.chooseAppsForShortcuts()
+                    }
+                }
+                .fixedSize()
+                .disabled(!model.canAddAppShortcut)
+                Spacer()
+            }
+        } header: {
+            Text(HotkeyAction.Group.apps.title)
+        } footer: {
+            Text("Press an app’s shortcut to bring the app to the front. Press it again to go back to the app you came from.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 private struct ShortcutRow: View {
     @ObservedObject var model: SettingsModel
     let action: HotkeyAction
+    /// For an app shortcut: its app.
+    var app: SettingsModel.AppInfo?
 
     var body: some View {
         LabeledContent {
-            ShortcutRecorder(
-                title: action.title,
-                combo: model.shortcut(for: action),
-                onChange: { model.setShortcut($0, for: action) },
-                onRecordingChange: { model.recordingChanged($0) }
-            )
-            .frame(width: 150, height: 24)
-            // Form rows align label and content on their text baselines, and SwiftUI doesn't read
-            // one from the AppKit field: place it at the field's text (about 16 pt down in 24 pt).
-            .alignmentGuide(.firstTextBaseline) { _ in 16 }
-            .alignmentGuide(.lastTextBaseline) { _ in 16 }
+            HStack(spacing: 8) {
+                ShortcutRecorder(
+                    title: app?.name ?? action.title,
+                    combo: model.shortcut(for: action),
+                    onChange: { model.setShortcut($0, for: action) },
+                    onRecordingChange: { model.recordingChanged($0) }
+                )
+                .frame(width: 150, height: 24)
+                // Form rows align label and content on their text baselines, and SwiftUI doesn't read
+                // one from the AppKit field: place it at the field's text (about 16 pt down in 24 pt).
+                .alignmentGuide(.firstTextBaseline) { _ in 16 }
+                .alignmentGuide(.lastTextBaseline) { _ in 16 }
+                if let app {
+                    Button {
+                        model.removeAppShortcut(action)
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove \(app.name)")
+                }
+            }
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(action.title)
-                if let note = model.note(for: action) {
-                    Text(note.text)
-                        .font(.caption)
-                        .foregroundStyle(note.isProblem ? Color.red : Color.secondary)
+            HStack(spacing: 8) {
+                if let app {
+                    Image(nsImage: app.icon)
+                        .resizable()
+                        .frame(width: 18, height: 18)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(app?.name ?? action.title)
+                    if let note = model.note(for: action) {
+                        Text(note.text)
+                            .font(.caption)
+                            .foregroundStyle(note.isProblem ? Color.red : Color.secondary)
+                    }
                 }
             }
         }

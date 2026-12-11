@@ -69,6 +69,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         center.addObserver(self, selector: #selector(stateDidChange), name: FeatureGate.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(stateDidChange), name: WorkspaceManager.didChangeNotification, object: nil)
 
+        // Before the shortcuts are live, so an app shortcut knows which app to go back to
+        AppSwitcher.shared.start()
         // Shortcuts don't need Accessibility permission; the mouse features do (event tap)
         HotkeyManager.shared.start()
         startOrPollPermissions()
@@ -152,6 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             WorkspaceManager.shared.apply(at: 1)
         case .applyWorkspace3:
             WorkspaceManager.shared.apply(at: 2)
+        case .openApp1, .openApp2, .openApp3, .openApp4, .openApp5, .openApp6, .openApp7, .openApp8, .openApp9:
+            if let bundleID = Settings.shared.app(for: action) {
+                AppSwitcher.shared.shortcutPressed(action, bundleID: bundleID)
+            }
         case .togglePause:
             // Pausing changes which hot keys are registered; don't do that inside this hot key's own Carbon callback
             DispatchQueue.main.async { [weak self] in

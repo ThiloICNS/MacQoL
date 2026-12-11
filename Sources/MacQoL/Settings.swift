@@ -27,6 +27,7 @@ final class Settings {
         static let excludedBundleIDs = "excludedBundleIDs"
         static let skipClipboardHistoryForExcludedApps = "skipClipboardHistoryForExcludedApps"
         static let shortcutPrefix = "shortcut."
+        static let appPrefix = "app."
     }
 
     private init() {
@@ -171,6 +172,10 @@ final class Settings {
     /// The shortcut for `action`, or nil if it has none. Stored as: no key = the default,
     /// an empty dictionary = cleared, otherwise a `KeyCombo` dictionary.
     func shortcut(for action: HotkeyAction) -> KeyCombo? {
+        // An app shortcut without an app leaves its combination free for apps and other shortcuts
+        if action.isAppShortcut && app(for: action) == nil {
+            return nil
+        }
         if let stored = defaults.dictionary(forKey: Keys.shortcutPrefix + action.rawValue) {
             return KeyCombo(dictionary: stored)
         }
@@ -198,6 +203,27 @@ final class Settings {
 
     func resetAllShortcuts() {
         for action in HotkeyAction.allCases {
+            defaults.removeObject(forKey: Keys.shortcutPrefix + action.rawValue)
+        }
+        didChange()
+    }
+
+    // MARK: - App shortcuts
+
+    /// The app that `action`, an app shortcut, brings to the front (its bundle identifier), or nil if none has
+    /// been picked. Each shortcut stores its own app, so taking one away doesn't shift the others.
+    func app(for action: HotkeyAction) -> String? {
+        action.isAppShortcut ? defaults.string(forKey: Keys.appPrefix + action.rawValue) : nil
+    }
+
+    /// Picks the app for `action`. Nil takes it away, along with a combination chosen for it: the next app
+    /// there starts with the default one.
+    func setApp(_ bundleID: String?, for action: HotkeyAction) {
+        guard action.isAppShortcut else { return }
+        if let bundleID {
+            defaults.set(bundleID, forKey: Keys.appPrefix + action.rawValue)
+        } else {
+            defaults.removeObject(forKey: Keys.appPrefix + action.rawValue)
             defaults.removeObject(forKey: Keys.shortcutPrefix + action.rawValue)
         }
         didChange()

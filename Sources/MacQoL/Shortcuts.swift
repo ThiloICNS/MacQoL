@@ -177,15 +177,26 @@ enum HotkeyAction: String, CaseIterable {
     case applyWorkspace1
     case applyWorkspace2
     case applyWorkspace3
+    case openApp1
+    case openApp2
+    case openApp3
+    case openApp4
+    case openApp5
+    case openApp6
+    case openApp7
+    case openApp8
+    case openApp9
     case togglePause
 
     enum Group: CaseIterable {
+        case apps
         case clipboardAndScreen
         case windows
         case general
 
         var title: String {
             switch self {
+            case .apps: return "Apps"
             case .clipboardAndScreen: return "Clipboard, Notes & Screen"
             case .windows: return "Windows & Layouts"
             case .general: return "General"
@@ -203,14 +214,29 @@ enum HotkeyAction: String, CaseIterable {
              .applyWorkspace1, .applyWorkspace2, .applyWorkspace3:
             return true
         case .clipboardHistory, .plainTextPaste, .toggleScratchpad, .toggleDropShelf,
-             .extractText, .pinArea, .pickColor, .screenRuler, .togglePause:
+             .extractText, .pinArea, .pickColor, .screenRuler, .togglePause,
+             .openApp1, .openApp2, .openApp3, .openApp4, .openApp5,
+             .openApp6, .openApp7, .openApp8, .openApp9:
             return false
         }
     }
 
+    /// Shortcuts that bring an app the user picked to the front (`Settings.app(for:)`). Without an app they
+    /// have no combination, so their keys stay free.
+    var isAppShortcut: Bool {
+        Self.appShortcuts.contains(self)
+    }
+
+    static let appShortcuts: [HotkeyAction] = [
+        .openApp1, .openApp2, .openApp3, .openApp4, .openApp5, .openApp6, .openApp7, .openApp8, .openApp9
+    ]
+
     var group: Group {
         if isWindowAction {
             return .windows
+        }
+        if isAppShortcut {
+            return .apps
         }
         return self == .togglePause ? .general : .clipboardAndScreen
     }
@@ -246,6 +272,16 @@ enum HotkeyAction: String, CaseIterable {
         case .applyWorkspace1: return "Apply Saved Layout 1"
         case .applyWorkspace2: return "Apply Saved Layout 2"
         case .applyWorkspace3: return "Apply Saved Layout 3"
+        // Not the app's name: titles also go into the copied diagnostics. Settings shows the name.
+        case .openApp1: return "App Shortcut 1"
+        case .openApp2: return "App Shortcut 2"
+        case .openApp3: return "App Shortcut 3"
+        case .openApp4: return "App Shortcut 4"
+        case .openApp5: return "App Shortcut 5"
+        case .openApp6: return "App Shortcut 6"
+        case .openApp7: return "App Shortcut 7"
+        case .openApp8: return "App Shortcut 8"
+        case .openApp9: return "App Shortcut 9"
         case .togglePause: return "Pause / Resume MacQoL"
         }
     }
@@ -282,6 +318,15 @@ enum HotkeyAction: String, CaseIterable {
         case .previousDisplay: return KeyCombo(keyCode: UInt32(kVK_LeftArrow), carbonModifiers: controlOptionCommand)
         case .nextDisplay: return KeyCombo(keyCode: UInt32(kVK_RightArrow), carbonModifiers: controlOptionCommand)
         case .applyWorkspace1, .applyWorkspace2, .applyWorkspace3: return nil
+        case .openApp1: return KeyCombo(keyCode: UInt32(kVK_ANSI_1), carbonModifiers: controlOption)
+        case .openApp2: return KeyCombo(keyCode: UInt32(kVK_ANSI_2), carbonModifiers: controlOption)
+        case .openApp3: return KeyCombo(keyCode: UInt32(kVK_ANSI_3), carbonModifiers: controlOption)
+        case .openApp4: return KeyCombo(keyCode: UInt32(kVK_ANSI_4), carbonModifiers: controlOption)
+        case .openApp5: return KeyCombo(keyCode: UInt32(kVK_ANSI_5), carbonModifiers: controlOption)
+        case .openApp6: return KeyCombo(keyCode: UInt32(kVK_ANSI_6), carbonModifiers: controlOption)
+        case .openApp7: return KeyCombo(keyCode: UInt32(kVK_ANSI_7), carbonModifiers: controlOption)
+        case .openApp8: return KeyCombo(keyCode: UInt32(kVK_ANSI_8), carbonModifiers: controlOption)
+        case .openApp9: return KeyCombo(keyCode: UInt32(kVK_ANSI_9), carbonModifiers: controlOption)
         case .togglePause: return nil
         }
     }
