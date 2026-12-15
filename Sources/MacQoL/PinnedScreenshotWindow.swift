@@ -116,18 +116,38 @@ final class PinnedScreenshotWindow: NSObject {
     let id = UUID()
     private let panel: PinnedPanel
     private var rootView: PinContentView!
-    private let image: NSImage
+    /// What the pin shows, and what copying it and reading its text use.
+    private(set) var image: NSImage {
+        didSet { imageView?.image = image }
+    }
+    private var imageView: NSImageView?
     private let originalPointSize: CGSize
     private var currentScale: CGFloat = 1.0
     private var closeButton: NSButton!
+
+    /// Where the pin was captured; nil if it can't be made live.
+    private let source: PinSource?
+    private let makeFeed: (PinSource) -> PinFeed?
+    /// Set while the pin is live.
+    private var feed: PinFeed?
+    private var liveButton: NSButton?
+    private var liveMenuItem: NSMenuItem?
 
     var onClose: ((UUID) -> Void)?
     var onCloseAll: (() -> Void)?
     var onExtractOCR: ((NSImage) -> Void)?
 
-    init(image: NSImage, initialAppKitOrigin: CGPoint?, pointSize: CGSize) {
+    init(
+        image: NSImage,
+        initialAppKitOrigin: CGPoint?,
+        pointSize: CGSize,
+        source: PinSource? = nil,
+        makeFeed: @escaping (PinSource) -> PinFeed? = PinFeeds.make
+    ) {
         self.image = image
         self.originalPointSize = pointSize
+        self.source = source
+        self.makeFeed = makeFeed
 
         let startOrigin: CGPoint
         if let origin = initialAppKitOrigin {
@@ -150,6 +170,7 @@ final class PinnedScreenshotWindow: NSObject {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
+        panel.allowsToolTipsWhenApplicationIsInactive = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.onCopyShortcut = { [weak self] in
@@ -178,24 +199,18 @@ final class PinnedScreenshotWindow: NSObject {
         imgView.imageScaling = .scaleAxesIndependently
         imgView.autoresizingMask = [.width, .height]
         root.addSubview(imgView)
+        imageView = imgView
 
-        closeButton = NSButton(frame: NSRect(x: pointSize.width - 28, y: pointSize.height - 28, width: 22, height: 22))
-        closeButton.bezelStyle = .circular
-        closeButton.isBordered = false
-        closeButton.wantsLayer = true
-        closeButton.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
-        closeButton.layer?.cornerRadius = 11
-        if let xImg = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close") {
-            closeButton.image = xImg
-            closeButton.contentTintColor = .white
-        } else {
-            closeButton.title = "×"
-        }
-        closeButton.target = self
-        closeButton.action = #selector(closeSelf)
-        closeButton.autoresizingMask = [.minXMargin, .minYMargin]
-        closeButton.alphaValue = 0
+        closeButton = makeHoverButton(symbol: "xmark", label: "Close", action: #selector(closeSelf))
+        closeButton.setFrameOrigin(NSPoint(x: pointSize.width - 28, y: pointSize.height - 28))
         root.addSubview(closeButton)
+        // Narrower pins have no room for it; their context menu has it too
+        if source != nil, pointSize.width >= 60 {
+            let button = makeHoverButton(symbol: "livephoto", label: "Live", action: #selector(toggleLive))
+            button.setFrameOrigin(NSPoint(x: pointSize.width - 54, y: pointSize.height - 28))
+            root.addSubview(button)
+            liveButton = button
+        }
 
         root.onDoubleClick = { [weak self] in
             self?.closeSelf()
@@ -204,6 +219,7 @@ final class PinnedScreenshotWindow: NSObject {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.12
                 self?.closeButton.animator().alphaValue = hovering ? 1.0 : 0.0
+                self?.liveButton?.animator().alphaValue = hovering ? 1.0 : 0.0
             }
         }
         root.onScroll = { [weak self] event in
@@ -221,6 +237,101 @@ final class PinnedScreenshotWindow: NSObject {
 
         root.menu = buildContextMenu()
         panel.contentView = root
+        updateLiveControls()
+    }
+
+    /// A round button in the pin's top right corner, shown while the mouse is over the pin.
+    private func makeHoverButton(symbol: String, label: String, action: Selector) -> NSButton {
+        let button = NSButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+        button.bezelStyle = .circular
+        button.isBordered = false
+        button.wantsLayer = true
+        button.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+        button.layer?.cornerRadius = 11
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        button.contentTintColor = .white
+        button.target = self
+        button.action = action
+        button.autoresizingMask = [.minXMargin, .minYMargin]
+        button.alphaValue = 0
+        return button
+    }
+
+    // MARK: - Live
+
+    /// A live pin keeps showing the part of the window it was captured from. Switched off, it keeps the last
+    /// picture.
+    var isLive: Bool {
+        feed != nil
+    }
+
+    @objc private func toggleLive() {
+        setLive(!isLive)
+    }
+
+    func setLive(_ live: Bool) {
+        guard live != isLive else { return }
+        if live {
+            guard let source, let feed = makeFeed(source) else { return }
+            feed.onPicture = { [weak self] in
+                self?.show($0)
+            }
+            feed.onEnd = { [weak self] reason in
+                self?.feed = nil
+                self?.updateLiveControls()
+                if let message = reason.message {
+                    HUDToast.show(message)
+                }
+            }
+            self.feed = feed
+            feed.start()
+        } else {
+            feed?.stop()
+            feed = nil
+        }
+        updateLiveControls()
+    }
+
+    private func show(_ picture: CGImage) {
+        guard isLive, let source else { return }
+        var picture = picture
+        let fillsPin = source.placement.insetBy(dx: -1, dy: -1).contains(CGRect(origin: .zero, size: originalPointSize))
+        if !fillsPin, let whole = Self.insert(picture, at: source.placement, into: image) {
+            picture = whole
+        }
+        let rep = NSBitmapImageRep(cgImage: picture)
+        rep.size = originalPointSize // Or a copy would be pasted twice as big from a Retina display
+        let updated = NSImage(size: originalPointSize)
+        updated.addRepresentation(rep)
+        image = updated
+    }
+
+    /// `picture` put into `image` at `placement` (points from its top left), for a pin that also shows something
+    /// besides the window.
+    static func insert(_ picture: CGImage, at placement: CGRect, into image: NSImage) -> CGImage? {
+        guard let base = image.cgImage(forProposedRect: nil, context: nil, hints: nil), image.size.width > 0,
+              let context = CGContext(
+                data: nil, width: base.width, height: base.height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: picture.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+              ) else {
+            return nil
+        }
+        let scale = CGFloat(base.width) / image.size.width
+        // Core Graphics counts from the bottom left
+        let target = CGRect(x: placement.minX * scale, y: CGFloat(base.height) - placement.maxY * scale,
+                            width: placement.width * scale, height: placement.height * scale)
+        context.draw(base, in: CGRect(x: 0, y: 0, width: base.width, height: base.height))
+        context.clear(target)
+        context.draw(picture, in: target)
+        return context.makeImage()
+    }
+
+    private func updateLiveControls() {
+        liveButton?.contentTintColor = isLive ? .systemRed : .white
+        liveButton?.toolTip = isLive ? "Stop updating this pin" : "Keep this pin up to date (live)"
+        liveMenuItem?.state = isLive ? .on : .off
+        updateBorderAppearance()
     }
 
     /// Shows the pin without taking the keyboard: whatever is typed next still goes to the app in front.
@@ -245,13 +356,15 @@ final class PinnedScreenshotWindow: NSObject {
         let isFocused = panel.isKeyWindow
         rootView.effectiveAppearance.performAsCurrentDrawingAppearance {
             rootView.layer?.borderWidth = isFocused ? 2.0 : 1.5
-            rootView.layer?.borderColor = NSColor.controlAccentColor
-                .withAlphaComponent(isFocused ? 0.95 : 0.55)
+            // A live pin's red border is its only mark: anything on the picture would cover part of it
+            rootView.layer?.borderColor = (isLive ? NSColor.systemRed : NSColor.controlAccentColor)
+                .withAlphaComponent(isFocused || isLive ? 0.95 : 0.55)
                 .cgColor
         }
     }
 
     @objc func closeSelf() {
+        setLive(false)
         panel.orderOut(nil)
         onClose?(id)
     }
@@ -303,6 +416,13 @@ final class PinnedScreenshotWindow: NSObject {
         ocrItem.target = self
         menu.addItem(ocrItem)
 
+        if source != nil {
+            let liveItem = NSMenuItem(title: "Live", action: #selector(toggleLive), keyEquivalent: "")
+            liveItem.target = self
+            menu.addItem(liveItem)
+            liveMenuItem = liveItem
+        }
+
         menu.addItem(.separator())
 
         let resetSize = NSMenuItem(title: "Reset Size (100%)", action: #selector(resetScale), keyEquivalent: "")
@@ -337,10 +457,13 @@ final class PinnedScreenshotWindow: NSObject {
     @objc private func copyImage() {
         let rep = (image.representations.first as? NSBitmapImageRep)
             ?? image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }
-        guard let png = rep?.representation(using: .png, properties: [:]) else { return }
+        guard let rep, let png = rep.representation(using: .png, properties: [:]) else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setData(png, forType: .png)
+        if let picture = rep.cgImage {
+            Log.pins.notice("Pin copied\(self.isLive ? " (live)" : "", privacy: .public): \(WindowPicture.summary(of: picture), privacy: .public)")
+        }
         HUDToast.show("✓ Pin copied to clipboard")
         yieldKeyFocus()
     }

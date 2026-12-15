@@ -30,21 +30,23 @@ final class ScreenToolsManager {
     // MARK: - 1. Instant OCR (⌘⇧2)
 
     func captureAndOCR() {
-        runInteractiveCapture { [weak self] image, _, _ in
-            guard let self, let image else { return }
-            self.recognizeAndCopyText(from: image)
+        runInteractiveCapture { [weak self] capture in
+            guard let self, let capture else { return }
+            self.recognizeAndCopyText(from: capture.image)
         }
     }
 
     // MARK: - 2. Pin Screenshot (⌘⇧6)
 
-    func captureAndPin() {
-        runInteractiveCapture { [weak self] image, pointSize, selectionOrigin in
-            guard let self, let image, let pointSize else { return }
+    /// With `live`, the pin is live right away, if what was selected can be.
+    func captureAndPin(live: Bool = false) {
+        runInteractiveCapture { [weak self] capture in
+            guard let self, let capture else { return }
             let pin = PinnedScreenshotWindow(
-                image: image,
-                initialAppKitOrigin: selectionOrigin,
-                pointSize: pointSize
+                image: capture.image,
+                initialAppKitOrigin: capture.selection?.origin,
+                pointSize: capture.pointSize,
+                source: capture.source
             )
             pin.onClose = { [weak self] id in
                 self?.activePins.removeValue(forKey: id)
@@ -59,6 +61,12 @@ final class ScreenToolsManager {
             self.activePins[pin.id] = pin
             self.onPinsCountChanged?()
             pin.show()
+            if live {
+                pin.setLive(true)
+                if !pin.isLive {
+                    HUDToast.show(PinFeeds.areSupported ? "Pinned, but not live: no app's window there" : "Pinned, but not live: that needs macOS 14")
+                }
+            }
         }
     }
 
@@ -73,21 +81,55 @@ final class ScreenToolsManager {
 
     // MARK: - Interactive Area Capture via macOS screencapture
 
+    private struct Capture {
+        let image: NSImage
+        let pointSize: CGSize
+        /// The selected area in AppKit coordinates. Nil if a window was clicked instead, or if MacQoL didn't
+        /// see the mouse (its event tap isn't running).
+        let selection: CGRect?
+        /// The window it shows, if that can be followed live.
+        let source: PinSource?
+    }
+
+    /// `selection` and `mouseUp` in AppKit coordinates.
+    private static func source(selection: CGRect?, mouseUp: CGPoint?, size: CGSize, windows: [PinSource.Window]) -> PinSource? {
+        guard PinFeeds.areSupported else { return nil }
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        if let selection {
+            return PinSource.find(selection: AccessibilityHelper.appKitToQuartz(selection), windows: windows, ownPID: ownPID)
+        }
+        guard let mouseUp else { return nil }
+        return PinSource.find(clickedAt: quartzPoint(mouseUp), size: size, windows: windows, ownPID: ownPID)
+    }
+
+    private static func quartzPoint(_ point: CGPoint) -> CGPoint {
+        AccessibilityHelper.appKitToQuartz(CGRect(origin: point, size: .zero)).origin
+    }
+
+    /// The selected area, from where the mouse went down and up and the captured picture's size. Nil if the mouse
+    /// wasn't dragged. Where it went up is a corner of the area, also if that was moved with Space meanwhile.
+    static func selection(from start: CGPoint, to end: CGPoint, size: CGSize) -> CGRect? {
+        guard hypot(end.x - start.x, end.y - start.y) > 20 else { return nil }
+        return CGRect(
+            x: end.x >= start.x ? end.x - size.width : end.x,
+            y: end.y >= start.y ? end.y - size.height : end.y,
+            width: size.width,
+            height: size.height
+        )
+    }
+
     /// Runs `screencapture -i` and calls `completion` exactly once, on the main thread.
     /// Every exit path (cancel, launch failure, unreadable file) clears `isCapturing` there too,
     /// so the state the event tap reads is only ever touched on the main thread.
-    private func runInteractiveCapture(completion: @escaping (NSImage?, CGSize?, CGPoint?) -> Void) {
+    private func runInteractiveCapture(completion: @escaping (Capture?) -> Void) {
         guard !isCapturing else { return }
         isCapturing = true
         captureStartAppKit = nil
         captureEndAppKit = nil
 
-        let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macqol_capture_\(UUID().uuidString).png")
-
         DispatchQueue.global(qos: .userInitiated).async {
-            // Process, file I/O and decoding stay off the main thread
-            let rep = Self.captureSelection(to: tempURL)
+            // Process, file I/O and decoding stay off the main thread. -i: interactive selection, -o: omit window shadow
+            let rep = Self.screencapture(["-i", "-o"])
 
             DispatchQueue.main.async {
                 let startPt = self.captureStartAppKit
@@ -95,7 +137,7 @@ final class ScreenToolsManager {
                 self.isCapturing = false
 
                 guard let rep else {
-                    completion(nil, nil, nil)
+                    completion(nil)
                     return
                 }
 
@@ -108,29 +150,60 @@ final class ScreenToolsManager {
                     height: max(30, round(CGFloat(rep.pixelsHigh) / scale))
                 )
 
-                let image = NSImage(size: pointSize)
-                image.addRepresentation(rep)
-
-                // If user dragged a rectangle, place the pin at the exact bottom-left of their drag rect
-                var origin: CGPoint?
-                if let s = startPt, let e = endPt, hypot(e.x - s.x, e.y - s.y) > 20 {
-                    origin = CGPoint(x: min(s.x, e.x), y: min(s.y, e.y))
+                var selection: CGRect?
+                if let startPt, let endPt {
+                    selection = Self.selection(from: startPt, to: endPt, size: pointSize)
                 }
+                // Looked up right away, before anything covers it
+                let windows = PinSource.windowsOnScreen()
+                let source = Self.source(selection: selection, mouseUp: endPt, size: pointSize, windows: windows)
+                var clicked: PinSource.Window?
+                if selection == nil, let endPt {
+                    clicked = PinSource.clicked(at: Self.quartzPoint(endPt), size: pointSize, windows: windows)
+                }
+                let inDarkMode = NSApp.isInDarkMode
 
-                completion(image, pointSize, origin)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let solid = Self.withoutSeeThroughAreas(rep, of: clicked, inDarkMode: inDarkMode)
+                    DispatchQueue.main.async {
+                        let image = NSImage(size: pointSize)
+                        image.addRepresentation(solid)
+                        completion(Capture(image: image, pointSize: pointSize, selection: selection, source: source))
+                    }
+                }
             }
         }
     }
 
-    /// Blocking: runs the interactive capture and returns the decoded selection, or nil if it was
-    /// cancelled or failed.
-    private static func captureSelection(to tempURL: URL) -> NSBitmapImageRep? {
+    /// Blocking: a window that was clicked (a pop-up, say) is captured see-through where it is; this makes the
+    /// picture solid, as it looked on screen if `window` is still there to see.
+    private static func withoutSeeThroughAreas(_ rep: NSBitmapImageRep, of window: PinSource.Window?, inDarkMode: Bool) -> NSBitmapImageRep {
+        guard let picture = rep.cgImage else { return rep }
+        let what = window.map { "window on layer \($0.layer)" } ?? "area"
+        let solid = WindowPicture.solid(picture, inDarkMode: inDarkMode, report: { found in
+            Log.pins.notice("Captured \(what, privacy: .public): \(found, privacy: .public)")
+        }, onScreen: {
+            guard let window else { return nil }
+            let area = [window.bounds.minX, window.bounds.minY, window.bounds.width, window.bounds.height].map { String(Int($0)) }
+            let screen = screencapture(["-R" + area.joined(separator: ",")])?.cgImage
+            return PinSource.isInPlainSight(window, windows: PinSource.windowsOnScreen()) ? screen : nil
+        })
+        guard solid !== picture else { return rep }
+        let result = NSBitmapImageRep(cgImage: solid)
+        result.size = rep.size
+        return result
+    }
+
+    /// Blocking: runs macOS's `screencapture` and returns the decoded picture, or nil if it was cancelled or
+    /// failed.
+    private static func screencapture(_ arguments: [String]) -> NSBitmapImageRep? {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macqol_capture_\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        // -i: interactive selection, -x: silent, -o: omit window shadow
-        proc.arguments = ["-i", "-x", "-o", tempURL.path]
+        proc.arguments = arguments + ["-x", tempURL.path] // -x: silent
 
         do {
             try proc.run()

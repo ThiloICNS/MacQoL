@@ -154,6 +154,7 @@ enum HotkeyAction: String, CaseIterable {
     case toggleDropShelf
     case extractText
     case pinArea
+    case pinAreaLive
     case pickColor
     case screenRuler
     case leftHalf
@@ -214,7 +215,7 @@ enum HotkeyAction: String, CaseIterable {
              .applyWorkspace1, .applyWorkspace2, .applyWorkspace3:
             return true
         case .clipboardHistory, .plainTextPaste, .toggleScratchpad, .toggleDropShelf,
-             .extractText, .pinArea, .pickColor, .screenRuler, .togglePause,
+             .extractText, .pinArea, .pinAreaLive, .pickColor, .screenRuler, .togglePause,
              .openApp1, .openApp2, .openApp3, .openApp4, .openApp5,
              .openApp6, .openApp7, .openApp8, .openApp9:
             return false
@@ -249,6 +250,7 @@ enum HotkeyAction: String, CaseIterable {
         case .toggleDropShelf: return "Drop Shelf"
         case .extractText: return "Extract Text or QR Code"
         case .pinArea: return "Pin Screen Area"
+        case .pinAreaLive: return "Pin Screen Area Live"
         case .pickColor: return "Pick Color"
         case .screenRuler: return "Screen Ruler"
         case .leftHalf: return "Left Half"
@@ -298,6 +300,7 @@ enum HotkeyAction: String, CaseIterable {
         case .toggleDropShelf: return KeyCombo(keyCode: UInt32(kVK_ANSI_D), carbonModifiers: controlOption)
         case .extractText: return KeyCombo(keyCode: UInt32(kVK_ANSI_2), carbonModifiers: commandShift)
         case .pinArea: return KeyCombo(keyCode: UInt32(kVK_ANSI_6), carbonModifiers: commandShift)
+        case .pinAreaLive: return KeyCombo(keyCode: UInt32(kVK_ANSI_6), carbonModifiers: commandShift | UInt32(optionKey))
         case .pickColor: return KeyCombo(keyCode: UInt32(kVK_ANSI_P), carbonModifiers: controlOption)
         // Not ⇧⌘7: on German-style layouts that's ⌘/ (toggle comment in Xcode, VS Code and JetBrains IDEs)
         case .screenRuler: return KeyCombo(keyCode: UInt32(kVK_ANSI_M), carbonModifiers: controlOption)
@@ -346,7 +349,7 @@ enum HotkeyAction: String, CaseIterable {
         case .clipboardHistory: return "Record clipboard history"
         case .plainTextPaste: return "Plain-text paste shortcut"
         case .toggleScratchpad: return "Floating scratchpad shortcut"
-        case .extractText, .pinArea, .pickColor, .screenRuler:
+        case .extractText, .pinArea, .pinAreaLive, .pickColor, .screenRuler:
             return "Screen tool shortcuts (OCR, pin, color picker, ruler)"
         default: return nil
         }
@@ -366,7 +369,7 @@ enum HotkeyAction: String, CaseIterable {
         case .clipboardHistory: return Settings.shared.clipboardHistory
         case .plainTextPaste: return Settings.shared.plainTextPaste
         case .toggleScratchpad: return Settings.shared.scratchpad
-        case .extractText, .pinArea, .pickColor, .screenRuler: return Settings.shared.screenTools
+        case .extractText, .pinArea, .pinAreaLive, .pickColor, .screenRuler: return Settings.shared.screenTools
         default: return true
         }
     }

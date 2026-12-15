@@ -12,6 +12,8 @@ enum Log {
     static let windows = Logger(subsystem: subsystem, category: "windows")
     /// App shortcuts: which one and what came of it, never the app's name.
     static let apps = Logger(subsystem: subsystem, category: "apps")
+    /// Live pins: sizes and why they stopped, never what they show.
+    static let pins = Logger(subsystem: subsystem, category: "pins")
     /// Never names, paths or other clipboard contents: only counts, types and results.
     static let clipboard = Logger(subsystem: subsystem, category: "clipboard")
 }

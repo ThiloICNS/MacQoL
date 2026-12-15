@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var openDropShelfItem: NSMenuItem!
     private var captureOCRItem: NSMenuItem!
     private var pinAreaItem: NSMenuItem!
+    private var pinAreaLiveItem: NSMenuItem!
     private var pickColorItem: NSMenuItem!
     private var screenRulerItem: NSMenuItem!
     private var closeAllPinsItem: NSMenuItem!
@@ -112,6 +113,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ScreenToolsManager.shared.captureAndOCR()
         case .pinArea:
             ScreenToolsManager.shared.captureAndPin()
+        case .pinAreaLive:
+            ScreenToolsManager.shared.captureAndPin(live: true)
         case .pickColor:
             ColorPicker.pick()
         case .screenRuler:
@@ -203,12 +206,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Screen Tools
         captureOCRItem = makeItem("Extract Text or QR Code…", action: #selector(triggerOCR))
         pinAreaItem = makeItem("Pin Screen Area…", action: #selector(triggerPinArea))
+        pinAreaLiveItem = makeItem("Pin Screen Area Live…", action: #selector(triggerPinAreaLive))
+        pinAreaLiveItem.isHidden = !PinFeeds.areSupported
         pickColorItem = makeItem("Pick Color…", action: #selector(triggerPickColor))
         screenRulerItem = makeItem("Measure on Screen…", action: #selector(triggerScreenRuler))
         closeAllPinsItem = makeItem("Close All Pins", action: #selector(closeAllPins))
 
         menu.addItem(captureOCRItem)
         menu.addItem(pinAreaItem)
+        menu.addItem(pinAreaLiveItem)
         menu.addItem(pickColorItem)
         menu.addItem(screenRulerItem)
         menu.addItem(closeAllPinsItem)
@@ -348,6 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openDropShelfItem.title = title("Drop Shelf…", showing: .toggleDropShelf)
         captureOCRItem.title = title("Extract Text or QR Code…", showing: .extractText)
         pinAreaItem.title = title("Pin Screen Area…", showing: .pinArea)
+        pinAreaLiveItem.title = title("Pin Screen Area Live…", showing: .pinAreaLive)
         pickColorItem.title = title("Pick Color…", showing: .pickColor)
         screenRulerItem.title = title("Measure on Screen…", showing: .screenRuler)
 
@@ -478,6 +485,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func triggerPinArea() {
         DispatchQueue.main.async {
             ScreenToolsManager.shared.captureAndPin()
+        }
+    }
+
+    @objc private func triggerPinAreaLive() {
+        DispatchQueue.main.async {
+            ScreenToolsManager.shared.captureAndPin(live: true)
         }
     }
 
