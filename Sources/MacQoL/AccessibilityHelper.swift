@@ -323,42 +323,95 @@ final class AccessibilityHelper {
         return isSettable.boolValue ? nil : "fixed size"
     }
 
-    /// Determines whether a click at `point` landed on a non-interactive part of a window's titlebar.
-    static func titlebarWindow(atQuartzPoint point: CGPoint) -> AXUIElement? {
+    /// What was clicked, in a window MacQoL can move and resize.
+    struct WindowHit {
+        let element: AXUIElement
+        let window: AXUIElement
+        let frame: CGRect
+    }
+
+    static func windowHit(atQuartzPoint point: CGPoint) -> WindowHit? {
         guard let hit = element(atQuartzPoint: point),
               let window = windowElement(from: hit),
               isResizableStandardWindow(window),
-              let winFrame = frame(of: window) else {
+              let frame = frame(of: window) else {
             return nil
         }
+        return WindowHit(element: hit, window: window, frame: frame)
+    }
 
-        let interactiveRoles: Set<String> = [
-            kAXButtonRole as String,
-            kAXRadioButtonRole as String,
-            kAXCheckBoxRole as String,
-            kAXTextFieldRole as String,
-            kAXTextAreaRole as String,
-            kAXComboBoxRole as String,
-            kAXPopUpButtonRole as String,
-            kAXMenuButtonRole as String,
-            kAXMenuItemRole as String,
-            "AXLink",
-            "AXTab"
-        ]
-        if let hitRole = role(of: hit), interactiveRoles.contains(hitRole) {
-            return nil
-        }
+    /// Whether a click at `point` was on the window's title bar itself, not on something in it. Off too if the
+    /// app is too slow to say: this runs while the click waits to be passed on.
+    static func isOnTitlebar(_ hit: WindowHit, at point: CGPoint) -> Bool {
+        guard isInTitlebarArea(point, ofWindowAt: hit.frame) else { return false }
+        let start = CFAbsoluteTimeGetCurrent()
+        return isOnControl(hit.element) { element in
+            CFAbsoluteTimeGetCurrent() - start < 0.1 ? roleAndParent(of: element) : nil
+        } == false
+    }
 
-        let relY = point.y - winFrame.minY
-        let relX = point.x - winFrame.minX
+    /// The strip at the top of a window, without the close, minimize and zoom buttons.
+    static func isInTitlebarArea(_ point: CGPoint, ofWindowAt frame: CGRect) -> Bool {
         let titlebarHeight: CGFloat = 56
         let trafficLightWidth: CGFloat = 72
+        let relY = point.y - frame.minY
+        return relY >= 0 && relY <= titlebarHeight && point.x - frame.minX >= trafficLightWidth
+    }
 
-        guard relY >= 0, relY <= titlebarHeight, relX >= trafficLightWidth else {
-            return nil
+    /// Roles of things in a title bar that clicks are meant for.
+    private static let controlRoles: Set<String> = [
+        kAXButtonRole as String,
+        kAXRadioButtonRole as String, // Also tabs, in most apps
+        kAXCheckBoxRole as String,
+        kAXTextFieldRole as String,
+        kAXTextAreaRole as String,
+        kAXComboBoxRole as String,
+        kAXPopUpButtonRole as String,
+        kAXMenuButtonRole as String,
+        kAXMenuItemRole as String,
+        kAXSliderRole as String,
+        kAXRowRole as String,
+        kAXCellRole as String,
+        "AXLink",
+        "AXTab"
+    ]
+
+    /// Whether `element` is a control or part of one, such as the icon or the title in a tab: apps may name
+    /// either. `look` gives an element's role and parent, or nil if the app doesn't answer; then this is nil too.
+    static func isOnControl<Element>(_ element: Element, look: (Element) -> (role: String?, parent: Element?)?) -> Bool? {
+        var current = element
+        for _ in 0..<6 {
+            guard let (role, parent) = look(current) else { return nil }
+            if role == (kAXWindowRole as String) {
+                return false
+            }
+            if let role, controlRoles.contains(role) {
+                return true
+            }
+            guard let parent else { return false }
+            current = parent
         }
+        return false
+    }
 
-        return window
+    /// Both with one question to the app. Nil if it doesn't answer in time.
+    private static func roleAndParent(of element: AXUIElement) -> (role: String?, parent: AXUIElement?)? {
+        var found: CFArray?
+        let attributes = [kAXRoleAttribute, kAXParentAttribute] as CFArray
+        let result = AXUIElementCopyMultipleAttributeValues(element, attributes, AXCopyMultipleAttributeOptions(), &found)
+        guard result == .success, let values = found as? [CFTypeRef], values.count == 2 else {
+            return result == .cannotComplete ? nil : (nil, nil)
+        }
+        // An attribute the element doesn't have comes back as an error value instead
+        let parent = CFGetTypeID(values[1]) == AXUIElementGetTypeID() ? (values[1] as! AXUIElement) : nil
+        return (values[0] as? String, parent)
+    }
+
+    static func isSameWindow(_ a: AXUIElement, _ b: AXUIElement) -> Bool {
+        if let idA = windowID(of: a), let idB = windowID(of: b) {
+            return idA == idB
+        }
+        return CFEqual(a, b)
     }
 
     // MARK: - Window Frame Get / Set

@@ -11,6 +11,7 @@ final class EventManager {
 
     // Double-click state
     private var swallowNextLeftMouseUp = false
+    private var titlebarDoubleClick = TitlebarDoubleClick<AXUIElement>(isSame: AccessibilityHelper.isSameWindow)
 
     // Side button state
     private var swallowedSideButton: Int64?
@@ -461,43 +462,53 @@ final class EventManager {
         // Paused, or an excluded app is in front: leave clicks alone (gestures already
         // in progress still finish through the dragged/up handlers)
         if FeatureGate.shared.isSuspended {
+            titlebarDoubleClick.reset()
             return false
         }
 
         // ⌃⌘ + Left-Drag -> Move window from anywhere
         if clickCount == 1 && isModifierDragActive(event.flags) {
             if beginModifierDrag(mode: .move, at: loc, flags: event.flags) {
+                titlebarDoubleClick.reset()
                 return true
             }
         }
 
+        // Looked up once, when something first needs it: each lookup asks the app that was clicked
+        var lookup: AccessibilityHelper.WindowHit??
+        func hit() -> AccessibilityHelper.WindowHit? {
+            if let lookup {
+                return lookup
+            }
+            let found = AccessibilityHelper.windowHit(atQuartzPoint: loc)
+            lookup = .some(found)
+            return found
+        }
+
         // Double-click on titlebar -> maximize / restore (supports rapid back-to-back double-clicks)
-        if clickCount >= 2 && clickCount % 2 == 0 && Settings.shared.doubleClickMaximize {
-            if let window = AccessibilityHelper.titlebarWindow(atQuartzPoint: loc) {
+        if Settings.shared.doubleClickMaximize {
+            let window = titlebarDoubleClick.mouseDown(clickCount: Int(clickCount)) {
+                hit().flatMap { AccessibilityHelper.isOnTitlebar($0, at: loc) ? $0.window : nil }
+            }
+            if let window {
                 swallowNextLeftMouseUp = true
                 DispatchQueue.main.async {
                     AccessibilityHelper.toggleMaximize(window: window)
                 }
                 return true
             }
-            return false
         }
 
         // Single-click potential window drag start (for Drag-to-Snap and/or Unsnap-on-Drag)
-        if clickCount == 1 && (Settings.shared.dragToSnap || Settings.shared.unsnapOnDrag) {
-            if let hit = AccessibilityHelper.element(atQuartzPoint: loc),
-               let window = AccessibilityHelper.windowElement(from: hit),
-               AccessibilityHelper.isResizableStandardWindow(window),
-               let winFrame = AccessibilityHelper.frame(of: window) {
-                let relY = loc.y - winFrame.minY
-                if relY >= 0 && relY <= 64 {
-                    trackedWindow = window
-                    initialWindowFrame = winFrame
-                    trackedWindowID = AccessibilityHelper.windowID(of: window)
-                    initialServerFrame = trackedWindowID.flatMap { AccessibilityHelper.serverFrame(ofWindowID: $0) }
-                    mouseDownPoint = loc
-                    lastDragCheckTime = CFAbsoluteTimeGetCurrent()
-                }
+        if clickCount == 1 && (Settings.shared.dragToSnap || Settings.shared.unsnapOnDrag), let hit = hit() {
+            let relY = loc.y - hit.frame.minY
+            if relY >= 0 && relY <= 64 {
+                trackedWindow = hit.window
+                initialWindowFrame = hit.frame
+                trackedWindowID = AccessibilityHelper.windowID(of: hit.window)
+                initialServerFrame = trackedWindowID.flatMap { AccessibilityHelper.serverFrame(ofWindowID: $0) }
+                mouseDownPoint = loc
+                lastDragCheckTime = CFAbsoluteTimeGetCurrent()
             }
         }
 
