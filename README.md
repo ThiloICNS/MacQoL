@@ -1,6 +1,28 @@
 # MacQoL
 
-A tiny, native macOS menu-bar utility built in Swift with zero external dependencies.
+**PowerToys-style utilities for macOS in one small menu-bar app:** window snapping and saved layouts, a clipboard history, text recognition (OCR) anywhere on screen, pinned and live screenshots, a drop shelf, app shortcuts, a color picker, a screen ruler, and better scrolling for mice.
+
+Free and open source (MIT). Native Swift without dependencies, no account, and no network access: nothing you copy, capture or type leaves your Mac. "QoL" is for quality of life.
+
+## What it can stand in for
+
+| If you use… | MacQoL has |
+|---|---|
+| Rectangle, Magnet | Window snapping by dragging and by shortcut: halves, thirds, quarters, other displays |
+| Moom | Saved window layouts, also applied by themselves when a display is connected |
+| Maccy, Paste | Clipboard history with search, pinned items, formatted text, images and files |
+| TextSniper | Text and QR codes from any area of the screen |
+| CleanShot X | Screenshots that float above other windows, and live ones that keep updating |
+| Dropover, Yoink | A shelf for files, images and text while you drag them elsewhere |
+| PixelSnap | A ruler that finds edges by itself |
+| Mos, Scroll Reverser | Smooth scrolling and a reversed wheel for mice, with the trackpad left alone |
+| Amphetamine | Keeping the Mac awake, for a set time or until you stop it |
+| BetterTouchTool | Its window snapping and clipboard history |
+| PowerToys on Windows | Much of FancyZones, Workspaces, Text Extractor, Color Picker, Screen Ruler, Awake and Crop And Lock |
+
+It doesn't do trackpad gestures (BetterTouchTool), annotations or screen recording (CleanShot X), or syncing between Macs (Paste). MacQoL has no connection to any of these apps or their makers.
+
+## Shortcuts and settings
 
 All shortcuts below are the defaults; you can change or clear any of them in **Settings → Shortcuts** (`⌘,` from the menu). Static feature toggles live cleanly in **Settings**, keeping the menu-bar dropdown focused on quick actions, layouts and live status.
 
