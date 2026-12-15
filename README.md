@@ -83,11 +83,20 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 - **Screen Recording:** text/QR code extraction, pins and the screen ruler capture the screen with macOS's `screencapture` tool; live pins capture one window with ScreenCaptureKit, for which macOS may ask again. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
 - **Files & Folders (Desktop, Documents, Downloads):** pasting copied files from the clipboard history. The app you paste into can only open them if MacQoL may open them too, so macOS asks once per folder. If you refused, allow MacQoL under **Privacy & Security → Files & Folders**.
 
-## Requirements
-- macOS 13 Ventura or later.
-- Xcode 15 or later, or just its Command Line Tools (Swift 5.9 or later). To install the tools: `xcode-select --install`.
+## Install
+MacQoL needs macOS 13 Ventura or later, on Apple silicon or Intel.
 
-## Build & Install
+Download the zip from the [latest release](https://github.com/ThiloICNS/MacQoL/releases/latest), open it, and move MacQoL to your Applications folder. MacQoL isn't checked by Apple, because that takes a paid developer account, so macOS blocks it the first time:
+
+1. Open MacQoL and dismiss the warning.
+2. Go to **System Settings → Privacy & Security**, scroll down to the line about MacQoL, and click **Open Anyway**. (On macOS 13 and 14, right-click MacQoL and choose **Open** instead.)
+3. When MacQoL asks for **Accessibility**, allow it (see Permissions).
+
+To update, quit MacQoL and replace it with the new one.
+
+## Build it yourself
+This takes Xcode 15 or later, or just its Command Line Tools (Swift 5.9 or later). To install the tools: `xcode-select --install`.
+
 Once, so macOS keeps MacQoL's permissions across rebuilds:
 ```bash
 ./scripts/create-signing-cert.sh
@@ -100,7 +109,7 @@ cp -R dist/MacQoL.app /Applications/
 open /Applications/MacQoL.app
 ```
 
-`create-signing-cert.sh` adds a self-signed code-signing certificate, "MacQoL Local Signing", to your login keychain, and `build.sh` signs with it whenever it's there. It only works on your Mac; it can't be used to distribute the app. The first build after creating it may ask whether `codesign` may use the key: choose **Always Allow**.
+`create-signing-cert.sh` adds a self-signed code-signing certificate, "MacQoL Local Signing", to your login keychain, and `build.sh` signs with it whenever it's there. Apple doesn't know it, so it can't replace a developer account. The first build after creating it may ask whether `codesign` may use the key: choose **Always Allow**.
 
 Without the certificate, builds are ad-hoc signed. macOS then treats every rebuild as a new app, so after each install you have to remove MacQoL under **Privacy & Security → Accessibility** and add it again. Switching to the certificate needs that one last time.
 
