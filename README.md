@@ -4,6 +4,8 @@
 
 Free and open source (MIT). Native Swift without dependencies, no account, and no network access: nothing you copy, capture or type leaves your Mac. "QoL" is for quality of life.
 
+**[Website](https://thiloicns.github.io/MacQoL/)** · **[Download](https://github.com/ThiloICNS/MacQoL/releases/latest)**
+
 ![MacQoL's clipboard history, a shortcut per app, live pins, drop shelf and scratchpad](docs/overview.png)
 
 ## What it can stand in for
@@ -49,6 +51,10 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 - **Plain-Text Paste (`⇧⌘V`):** Strips formatting before pasting and restores the original rich clipboard afterwards, also when pressed several times in a row.
 
 ### Window Management & Workspace Layouts
+![A window dragged to the left edge of the screen snaps to that half, then shortcuts make it wider and narrower, move it to a corner, fill the screen and bring the old size back](docs/snapping.gif)
+
+<sub>This is a re-creation, not a recording. You can try it yourself on the [website](https://thiloicns.github.io/MacQoL/).</sub>
+
 - **Workspace Window Layouts:** Save multi-app window arrangements proportionally (`Window Layouts ▸ Save Current Window Layout…` or **Settings → Layouts**) so they adapt seamlessly between laptop and external monitors. Assign optional global shortcuts to the first three slots. Applying a layout opens apps that aren't running, shows apps hidden with `⌘H`, and has apps that are running without a window open one (as a click on their Dock icon does). Windows of excluded apps are saved without their titles.
   - **When a display is connected:** in **Settings → Layouts**, pick a layout for an external display while it's connected. Each time you connect that display again, the layout is applied a few seconds later. It moves only windows that are open then, without opening apps, and other displays (a projector, say) are left alone.
 - **App Shortcuts:** Give up to nine apps a shortcut of their own under **Settings → Shortcuts → Apps** (`⌃⌥1`–`⌃⌥9`, unless you choose others). It brings the app to the front as a click on its Dock icon does: opened if it isn't running, shown if it's hidden, with a window if it has none. Press it again to go back to the app you came from.

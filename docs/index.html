@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MacQoL: PowerToys-style utilities for macOS, free and open source</title>
+<meta name="description" content="One small menu-bar app for macOS: window snapping and layouts, clipboard history, text recognition (OCR) anywhere on screen, live screenshot pins, a drop shelf, color picker and ruler. Free and open source.">
+<link rel="canonical" href="https://thiloicns.github.io/MacQoL/">
+<link rel="icon" type="image/png" href="icon.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="MacQoL: PowerToys-style utilities for macOS">
+<meta property="og:description" content="Window snapping, clipboard history, OCR, live screenshot pins and more in one small menu-bar app. Free and open source.">
+<meta property="og:url" content="https://thiloicns.github.io/MacQoL/">
+<meta property="og:image" content="https://thiloicns.github.io/MacQoL/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "MacQoL",
+  "description": "PowerToys-style utilities for macOS in one menu-bar app: window snapping and layouts, clipboard history, OCR, pinned and live screenshots, drop shelf, app shortcuts, color picker, screen ruler and smoother scrolling for mice.",
+  "url": "https://thiloicns.github.io/MacQoL/",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "macOS 13 or later",
+  "softwareVersion": "1.0.0",
+  "downloadUrl": "https://github.com/ThiloICNS/MacQoL/releases/latest",
+  "license": "https://github.com/ThiloICNS/MacQoL/blob/main/LICENSE",
+  "image": "https://thiloicns.github.io/MacQoL/overview.png",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" }
+}
+</script>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f6f7fb; --raised: #ffffff; --ink: #15182b; --soft: #565d76; --line: #dcdfeb;
+  --accent: #4450cc; --button: #4450cc; --button-ink: #ffffff; --select: #e6e8fa;
+  --key: #ffffff; --key-edge: #c9cddd; --live: #d8352c;
+  --wall: linear-gradient(150deg, #2f93d3 0%, #4a53c6 48%, #74399f 100%);
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f111a; --raised: #191c2a; --ink: #eceefa; --soft: #a3a9c2; --line: #2b2f44;
+    --accent: #98a2ff; --button: #5a66e6; --select: #2a2f55;
+    --key: #252a3d; --key-edge: #414862; --live: #ff6157;
+    --wall: linear-gradient(150deg, #1f6fa3 0%, #353c9c 48%, #562a78 100%);
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+a { color: var(--accent); text-underline-offset: 3px; }
+h1, h2, h3, p, ul, ol, dl, dd, figure { margin: 0; }
+h1 { font-size: clamp(2.2rem, 4.6vw, 3.3rem); line-height: 1.07; letter-spacing: -.025em; font-weight: 700; text-wrap: balance; }
+h2 { font-size: clamp(1.6rem, 3vw, 2.1rem); line-height: 1.15; letter-spacing: -.018em; font-weight: 700; text-wrap: balance; }
+h3 { font-size: 1.06rem; line-height: 1.35; font-weight: 650; }
+.soft { color: var(--soft); }
+.wrap { width: min(1120px, 100% - 40px); margin-inline: auto; }
+section { padding-block: clamp(52px, 8vw, 92px); }
+section + section { border-top: 1px solid var(--line); }
+.whole { white-space: nowrap; }
+.intro { max-width: 36em; display: grid; gap: 12px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+button { font: inherit; color: inherit; }
+
+kbd { display: inline-block; font: 600 .82em/1.5 var(--sans); letter-spacing: .05em; padding: 1px 7px; border-radius: 6px;
+  background: var(--key); border: 1px solid var(--key-edge); border-bottom-width: 2px; white-space: nowrap; }
+
+.top { display: flex; align-items: center; gap: 22px; padding-block: 18px; font-size: .95rem; }
+.top .name { display: flex; align-items: center; gap: 9px; margin-right: auto; font-weight: 700; color: var(--ink); text-decoration: none; }
+.top a:not(.name) { color: var(--soft); text-decoration: none; }
+.top a:not(.name):hover { color: var(--ink); text-decoration: underline; }
+@media (max-width: 560px) { .top .optional { display: none; } }
+
+.hero { padding-block: clamp(28px, 5vw, 56px) clamp(36px, 5vw, 60px); display: grid; gap: 44px 52px; align-items: center; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); }
+@media (max-width: 920px) { .hero { grid-template-columns: minmax(0, 1fr); } }
+.hero .words { display: grid; gap: 20px; }
+.hero .words > p { font-size: 1.13rem; color: var(--soft); max-width: 31em; } .hero .words > p.fine { font-size: .9rem; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.download { display: inline-block; background: var(--button); color: var(--button-ink); text-decoration: none; font-weight: 650; padding: 12px 22px; border-radius: 11px; }
+.download:hover { filter: brightness(1.1); }
+.fine { font-size: .9rem; color: var(--soft); }
+
+/* A small desktop to try things on */
+.desk { --bar: 24px; --dock: 46px; position: relative; overflow: hidden; background: var(--wall); border-radius: 14px; aspect-ratio: 16 / 10; user-select: none; -webkit-user-select: none; isolation: isolate; box-shadow: 0 18px 44px -18px rgb(20 24 60 / .55); }
+.menubar { position: absolute; inset: 0 0 auto; height: var(--bar); display: flex; align-items: center; gap: 13px; padding-inline: 13px; font-size: 12px; color: #fff; background: rgb(10 12 34 / .34); z-index: 1; }
+.menubar span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; }
+.dock { position: absolute; bottom: 6px; left: 50%; translate: -50% 0; display: flex; gap: 6px; padding: 5px; border-radius: 12px; background: rgb(255 255 255 / .22); z-index: 1; }
+.dock i { width: 23px; height: 23px; border-radius: 6px; background: linear-gradient(#ffffffd9, #ffffff8c); }
+.dock i:nth-child(2) { background: linear-gradient(#ffd66b, #f59f2c); } .dock i:nth-child(3) { background: linear-gradient(#7de0a2, #28a862); } .dock i:nth-child(4) { background: linear-gradient(#8fd0ff, #2f7fe0); }
+.win { position: absolute; display: flex; flex-direction: column; overflow: hidden; border-radius: 10px; background: #fff; color: #23263a; box-shadow: 0 12px 30px rgb(8 10 36 / .42); z-index: 3; }
+.win .titlebar { flex: none; display: flex; align-items: center; gap: 6px; height: 28px; padding-inline: 10px; font-size: 12px; font-weight: 600; background: #eceef5; border-bottom: 1px solid #d9dce8; }
+.win .titlebar i { width: 10px; height: 10px; border-radius: 50%; background: #ff5f57; } .win .titlebar i + i { background: #febc2e; } .win .titlebar i + i + i { background: #28c840; }
+.win .titlebar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: center; white-space: nowrap; } .win .titlebar::after { content: ""; flex: 0 1 42px; }
+.win ul { list-style: none; margin: 0; padding: 12px 14px; font-size: 13px; line-height: 1.75; white-space: nowrap; }
+.win li::before { content: "○"; margin-right: 8px; color: #8a90a8; } .win li.done { color: #8a90a8; } .win li.done::before { content: "●"; color: #4450cc; }
+#win { transition: left .24s cubic-bezier(.2, .9, .3, 1), top .24s cubic-bezier(.2, .9, .3, 1), width .24s cubic-bezier(.2, .9, .3, 1), height .24s cubic-bezier(.2, .9, .3, 1); }
+#win.held { transition: none; } #win .titlebar { cursor: grab; touch-action: none; } #win.held .titlebar { cursor: grabbing; }
+.ghost { position: absolute; border-radius: 10px; border: 2px solid rgb(255 255 255 / .85); background: rgb(255 255 255 / .28); opacity: 0; transition: opacity .12s; z-index: 2; }
+.ghost.on { opacity: 1; }
+.caption { position: absolute; left: 50%; bottom: 62px; translate: -50% 0; padding: 6px 15px; border-radius: 99px; background: rgb(12 14 34 / .86); color: #fff; font-size: 14px; font-weight: 600; letter-spacing: .03em; white-space: nowrap; opacity: 0; transition: opacity .15s; pointer-events: none; z-index: 5; }
+.caption.on { opacity: 1; }
+#pointer { position: absolute; width: 19px; z-index: 6; pointer-events: none; opacity: 0; transition: opacity .2s; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .5)); }
+#pointer.on { opacity: 1; }
+.try { display: grid; gap: 14px; }
+.keys { display: flex; flex-wrap: wrap; gap: 7px; }
+.keys button { display: inline-flex; align-items: center; gap: 8px; padding: 5px 9px 5px 11px; font-size: .86rem; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); cursor: pointer; }
+.keys button:hover { border-color: var(--accent); }
+.keys button:active { translate: 0 1px; }
+
+.two { display: grid; gap: 36px 56px; align-items: center; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); }
+@media (max-width: 860px) { .two { grid-template-columns: minmax(0, 1fr); } }
+
+/* Clipboard history */
+.history { background: var(--raised); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.history input { width: 100%; font: inherit; color: inherit; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 13px 18px; outline-offset: -3px; }
+.history ul { list-style: none; padding: 7px; height: 334px; overflow: auto; }
+.history li { display: flex; align-items: center; gap: 12px; padding: 7px 11px; border-radius: 9px; cursor: default; }
+.history li[aria-selected="true"] { background: var(--select); }
+.history li div { min-width: 0; flex: 1; }
+.history li b { display: block; font-size: .95rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history li small { color: var(--soft); font-size: .82rem; }
+.history li button { border: 0; background: none; padding: 5px; line-height: 0; border-radius: 6px; cursor: pointer; color: var(--soft); opacity: .45; }
+.history li button:hover, .history li button[aria-pressed="true"] { opacity: 1; } .history li button[aria-pressed="true"] { color: var(--accent); }
+.history .none { padding: 20px 14px; color: var(--soft); }
+.history footer { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 11px 18px; border-top: 1px solid var(--line); font-size: .85rem; color: var(--soft); }
+.history output { margin-left: auto; color: var(--ink); font-weight: 600; min-height: 1.5em; }
+
+/* Live pin */
+#job { left: 7%; top: 19%; width: 46%; height: 47%; z-index: 3; }
+#cover { left: 3%; top: 12%; width: 56%; height: 62%; z-index: 4; transition: translate .45s cubic-bezier(.2, .9, .3, 1), opacity .3s; }
+.desk.open #cover { translate: 0 115%; opacity: 0; }
+.progress { padding: 13px 15px; font-size: 13px; display: grid; gap: 9px; align-content: start; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.progress b { font-size: 14px; } .progress div { height: 7px; border-radius: 9px; background: #dfe2ee; overflow: hidden; } .progress div i { display: block; height: 100%; width: 40%; border-radius: 9px; background: #28a862; }
+.progress small { color: #6a7089; font-size: 12px; }
+.pin { position: absolute; right: 4%; top: 15%; width: 34%; background: #fff; color: #23263a; border: 2.5px solid #e5443b; border-radius: 9px; box-shadow: 0 12px 28px rgb(8 10 36 / .42); z-index: 5; overflow: hidden; }
+.toggle { justify-self: start; border: 1px solid var(--line); background: var(--raised); border-radius: 9px; padding: 8px 14px; cursor: pointer; font-size: .93rem; }
+.toggle:hover { border-color: var(--accent); }
+
+.rest { margin-top: 38px; display: grid; gap: 32px 44px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 285px), 1fr)); }
+.rest div { display: grid; gap: 5px; align-content: start; }
+.rest p { color: var(--soft); font-size: .97rem; }
+.rest kbd { justify-self: start; margin-bottom: 4px; }
+.overview { margin-top: 48px; } .overview img { display: block; width: 100%; height: auto; border-radius: 14px; }
+
+table { width: 100%; border-collapse: collapse; margin-top: 30px; font-size: .98rem; }
+th, td { text-align: left; vertical-align: top; padding: 12px 20px 12px 0; border-bottom: 1px solid var(--line); }
+th { font-weight: 650; } thead th { font-size: .88rem; color: var(--soft); font-weight: 600; } tbody th { width: 34%; }
+.note { margin-top: 20px; max-width: 44em; color: var(--soft); }
+
+.facts { margin-top: 34px; display: grid; gap: 28px 52px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.facts dt { font-weight: 650; } .facts dd { color: var(--soft); margin-top: 4px; }
+
+.steps { margin: 28px 0 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 18px; max-width: 46em; }
+.steps li { counter-increment: step; display: grid; grid-template-columns: 34px 1fr; gap: 4px; }
+.steps li::before { content: counter(step); font-weight: 700; color: var(--accent); font-size: 1.15rem; line-height: 1.4; }
+pre { margin: 16px 0 0; padding: 15px 18px; background: var(--raised); border: 1px solid var(--line); border-radius: 11px; overflow: auto; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+details { margin-top: 34px; } summary { cursor: pointer; font-weight: 650; }
+.short { columns: 2 320px; column-gap: 52px; margin-top: 16px; }
+.short div { display: flex; justify-content: space-between; gap: 14px; padding: 6px 0; break-inside: avoid; border-bottom: 1px solid var(--line); font-size: .95rem; }
+
+.end { border-top: 1px solid var(--line); padding-block: 30px 44px; font-size: .92rem; color: var(--soft); display: grid; gap: 6px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 560px) { body { font-size: 16px; } .win ul, .progress { font-size: 12px; } .progress { padding: 10px 11px; } .progress b { font-size: 13px; } .progress small { font-size: 11px; } .progress small span { display: none; } .pin { width: 41%; } #cover { width: 51%; } .desk { aspect-ratio: 4 / 3; } .caption { font-size: 12.5px; bottom: 56px; } tbody th { width: 40%; } th, td { padding-right: 12px; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<header class="wrap top">
+  <a class="name" href="#top"><img src="icon.png" alt="" width="34" height="34">MacQoL</a>
+  <a class="optional" href="#features">Features</a>
+  <a class="optional" href="#privacy">Privacy</a>
+  <a href="#install">Install</a>
+  <a href="https://github.com/ThiloICNS/MacQoL">GitHub</a>
+</header>
+
+<main id="top">
+<div class="wrap hero">
+  <div class="words">
+    <h1><span class="whole">PowerToys-style</span> utilities for your Mac</h1>
+    <p>MacQoL snaps windows into place, remembers what you copied, reads text off the screen and keeps screenshots floating on top. All of it sits in one small menu-bar app, free and open source.</p>
+    <div class="actions">
+      <a class="download" href="https://github.com/ThiloICNS/MacQoL/releases/latest">Download MacQoL</a>
+      <a href="https://github.com/ThiloICNS/MacQoL">See the source</a>
+    </div>
+    <p class="fine">For macOS 13 or later, on Apple silicon and Intel. 1.8&nbsp;MB.</p>
+  </div>
+
+  <div class="try">
+    <div class="desk" id="desk">
+      <div class="menubar"><b>Notes</b><span>File</span><span>Edit</span><span>Window</span><span>9:41</span></div>
+      <div class="ghost" id="ghost"></div>
+      <div class="win" id="win">
+        <div class="titlebar" id="titlebar"><i></i><i></i><i></i><span>Packing list</span></div>
+        <ul><li class="done">Passport</li><li class="done">Charger</li><li>Headphones</li><li>Book for the train</li></ul>
+      </div>
+      <div class="dock" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      <div class="caption" id="caption"></div>
+      <svg id="pointer" viewBox="0 0 19 27" aria-hidden="true"><path d="M1 1v21l5-4.6 3.3 7.9 3.9-1.7-3.3-7.6h7z" fill="#fff" stroke="#111" stroke-width="1.5" stroke-linejoin="round"/></svg>
+    </div>
+    <p class="fine">Try it: drag the window to an edge or a corner, double-click its title bar, or use the shortcuts.</p>
+    <div class="keys" id="keys"></div>
+    <div class="sr" role="status" id="spoken"></div>
+  </div>
+</div>
+
+<section>
+  <div class="wrap two">
+    <div class="intro">
+      <h2>Everything you copied is one shortcut away</h2>
+      <p class="soft"><kbd>⌃⌥V</kbd> brings back the last 80 texts, images and files you copied. Type to search, then paste with <kbd>↵</kbd>, or without the formatting with <kbd>⇧↵</kbd>.</p>
+      <p class="soft">Pin what you need again and again, and it stays at the top. Copies that password managers mark as confidential are never recorded.</p>
+    </div>
+    <div class="history" id="history">
+      <input type="search" id="search" placeholder="Search clipboard history…" aria-label="Search the example clipboard history" autocomplete="off" spellcheck="false">
+      <ul id="copies" role="listbox" aria-label="Example clipboard history"></ul>
+      <footer><span><kbd>↵</kbd> Paste</span><span><kbd>⇧↵</kbd> Plain text</span><output id="pasted" role="status"></output></footer>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap two">
+    <div class="desk" id="livedesk">
+      <div class="menubar"><b id="front">Notes</b><span>File</span><span>Edit</span><span>9:41</span></div>
+      <div class="win" id="job">
+        <div class="titlebar"><i></i><i></i><i></i><span>Export</span></div>
+        <div class="progress"><b>Exporting video</b><div><i></i></div><small></small></div>
+      </div>
+      <div class="win" id="cover">
+        <div class="titlebar"><i></i><i></i><i></i><span>Letter to the landlord</span></div>
+        <ul><li>Heating in the hall</li><li>New cellar key</li><li>Window won’t close</li></ul>
+      </div>
+      <div class="pin"><div class="progress"><b>Exporting video</b><div><i></i></div><small></small></div></div>
+      <div class="dock" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    </div>
+    <div class="intro">
+      <h2>Screenshots that stay, and some that keep going</h2>
+      <p class="soft"><kbd>⇧⌘6</kbd> pins any part of the screen on top of everything else: a formula, an address, a table you’re copying from.</p>
+      <p class="soft"><kbd>⌥⇧⌘6</kbd> makes it live. The pin then keeps showing its part of the window while you work in another one, so you see when the export is done.</p>
+      <button class="toggle" id="uncover" type="button" aria-pressed="false">Move the letter out of the way</button>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="wrap">
+    <div class="intro"><h2>And what else is in there</h2></div>
+    <div class="rest">
+      <div><kbd>⌃⌥1 – ⌃⌥9</kbd><h3>A shortcut per app</h3><p>Brings the app to the front. Press it again to go back to where you came from.</p></div>
+      <div><kbd>⇧⌘2</kbd><h3>Text from the screen</h3><p>Select a video, a slide or a photo, and its text lands on your clipboard. QR codes work too. It all happens on your Mac.</p></div>
+      <div><kbd>⌃⌥D</kbd><h3>Drop shelf</h3><p>Shake the mouse while dragging, park files, images and text on the shelf, and pull them out together somewhere else.</p></div>
+      <div><kbd>Menu bar</kbd><h3>Window layouts</h3><p>Save where your windows are and bring them back with a click, or by themselves whenever a certain display is connected.</p></div>
+      <div><kbd>⌃⌘ + drag</kbd><h3>Move windows from anywhere</h3><p>No need to aim for the title bar. With the right mouse button, the same keys resize.</p></div>
+      <div><kbd>⌃⌥N</kbd><h3>Scratchpad</h3><p>Three quick notes that are always a shortcut away and save themselves.</p></div>
+      <div><kbd>⌃⌥P</kbd><h3>Color picker</h3><p>Click anything on screen to copy its color as a hex code.</p></div>
+      <div><kbd>⌃⌥M</kbd><h3>Screen ruler</h3><p>Measures buttons, gaps and figures, and finds their edges by itself.</p></div>
+      <div><kbd>⇧⌘V</kbd><h3>Paste without formatting</h3><p>Your clipboard still has the formatted version afterwards.</p></div>
+      <div><kbd>Mouse</kbd><h3>A better scroll wheel</h3><p>Smooth scrolling, and the direction you’re used to, for mice only. The trackpad stays as it is.</p></div>
+      <div><kbd>Menu bar</kbd><h3>Keep awake</h3><p>Stops the Mac from sleeping for half an hour, an hour or two, or until you say so.</p></div>
+      <div><kbd>Title bar</kbd><h3>Double-click to fill the screen</h3><p>And once more to get the old size back. Without switching to full-screen mode.</p></div>
+    </div>
+    <figure class="overview"><img src="overview.png" width="1806" height="1320" loading="lazy" alt="MacQoL’s clipboard history, app shortcuts, live pins, drop shelf and scratchpad, filled with example content"></figure>
+
+    <details>
+      <summary>All shortcuts</summary>
+      <div class="short" id="shortcuts">
+        <div><span>Clipboard history</span><kbd>⌃⌥V</kbd></div><div><span>Paste as plain text</span><kbd>⇧⌘V</kbd></div>
+        <div><span>Text or QR code from the screen</span><kbd>⇧⌘2</kbd></div><div><span>Pin a part of the screen</span><kbd>⇧⌘6</kbd></div>
+        <div><span>Pin it live</span><kbd>⌥⇧⌘6</kbd></div><div><span>Scratchpad</span><kbd>⌃⌥N</kbd></div>
+        <div><span>Drop shelf</span><kbd>⌃⌥D</kbd></div><div><span>Color picker</span><kbd>⌃⌥P</kbd></div>
+        <div><span>Screen ruler</span><kbd>⌃⌥M</kbd></div><div><span>Your apps</span><kbd>⌃⌥1 – ⌃⌥9</kbd></div>
+        <div><span>Left or right half, again for ⅔ and ⅓</span><kbd>⌃⌥← / →</kbd></div><div><span>Top or bottom half</span><kbd>⌃⌥⇧↑ / ↓</kbd></div>
+        <div><span>Quarters</span><kbd>⌃⌥ U I J K</kbd></div><div><span>Center third</span><kbd>⌃⌥F</kbd></div>
+        <div><span>Fill the screen</span><kbd>⌃⌥↑</kbd></div><div><span>Previous size</span><kbd>⌃⌥↓</kbd></div>
+        <div><span>Center the window</span><kbd>⌃⌥C</kbd></div><div><span>To the next display</span><kbd>⌃⌥⌘← / →</kbd></div>
+      </div>
+      <p class="note">You can change or switch off every one of them in Settings. Other thirds, saved layouts and pausing have no shortcut until you give them one.</p>
+    </details>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="intro"><h2>What it can stand in for</h2><p class="soft">If you use one of these mostly for the part on the right, MacQoL may be enough.</p></div>
+    <table>
+      <thead><tr><th scope="col">App</th><th scope="col">What MacQoL has</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">PowerToys on Windows</th><td>Much of FancyZones, Workspaces, Text Extractor, Color Picker, Screen Ruler, Awake and Crop And Lock</td></tr>
+        <tr><th scope="row">Rectangle, Magnet</th><td>Window snapping by dragging and by shortcut</td></tr>
+        <tr><th scope="row">Moom</th><td>Saved window layouts</td></tr>
+        <tr><th scope="row">Maccy, Paste</th><td>Clipboard history with search and pins</td></tr>
+        <tr><th scope="row">TextSniper</th><td>Text and QR codes from any part of the screen</td></tr>
+        <tr><th scope="row">CleanShot X</th><td>Screenshots that float on top, and live ones</td></tr>
+        <tr><th scope="row">Dropover, Yoink</th><td>A shelf for what you’re dragging</td></tr>
+        <tr><th scope="row">PixelSnap</th><td>A ruler that finds edges</td></tr>
+        <tr><th scope="row">Mos, Scroll Reverser</th><td>Smooth and reversed scrolling for mice only</td></tr>
+        <tr><th scope="row">Amphetamine</th><td>Keeping the Mac awake</td></tr>
+        <tr><th scope="row">BetterTouchTool</th><td>Its window snapping and clipboard history</td></tr>
+      </tbody>
+    </table>
+    <p class="note">It doesn’t do trackpad gestures (BetterTouchTool), annotations or screen recording (CleanShot X), or syncing between Macs (Paste). MacQoL has no connection to these apps or their makers.</p>
+  </div>
+</section>
+
+<section id="privacy">
+  <div class="wrap">
+    <div class="intro"><h2>What it sees, and what it doesn’t</h2></div>
+    <dl class="facts">
+      <div><dt>It never sees what you type</dt><dd>MacQoL tells macOS which shortcuts it wants and only hears about those. The one thing it follows is the mouse.</dd></div>
+      <div><dt>It never goes online</dt><dd>There is no account, no tracking and no update check. Text recognition runs on your Mac, with Apple’s own software.</dd></div>
+      <div><dt>It asks for what it needs</dt><dd>Accessibility to move windows and paste. Screen Recording for text, pins and the ruler. Desktop, Documents or Downloads only when you paste files copied from there.</dd></div>
+      <div><dt>It stays out of the apps you choose</dt><dd>Exclude an app, and its keys and clicks reach it untouched. What you copy there isn’t recorded either.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <div class="intro"><h2>Install</h2></div>
+    <ol class="steps">
+      <li><div>Download the zip from the <a href="https://github.com/ThiloICNS/MacQoL/releases/latest">latest release</a>, open it, and move MacQoL to your Applications folder.</div></li>
+      <li><div>Open MacQoL. <b>macOS will block it</b>, because Apple hasn’t checked it: that takes a paid developer account, which this project doesn’t have. Dismiss the warning.</div></li>
+      <li><div>Go to System Settings → Privacy &amp; Security, scroll down to the line about MacQoL, and click <b>Open Anyway</b>. On macOS 13 and 14, right-click MacQoL and choose Open instead.</div></li>
+      <li><div>When MacQoL asks for Accessibility, allow it. You’ll find MacQoL in the menu bar.</div></li>
+    </ol>
+    <p class="note">You’d rather not run something Apple hasn’t checked? That’s sensible. The whole source is on GitHub, and building it yourself takes a minute with Xcode or its Command Line Tools:</p>
+    <pre>git clone https://github.com/ThiloICNS/MacQoL
+cd MacQoL
+./build.sh
+cp -R dist/MacQoL.app /Applications/</pre>
+  </div>
+</section>
+</main>
+
+<footer class="end"><div class="wrap">
+  <p>MacQoL is free under the <a href="https://github.com/ThiloICNS/MacQoL/blob/main/LICENSE">MIT license</a>. “QoL” is for quality of life.</p>
+  <p>Something doesn’t work? <a href="https://github.com/ThiloICNS/MacQoL/issues">Report it on GitHub</a>. The scenes on this page are re-creations, not recordings.</p>
+</div></footer>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // ---------- Windows ----------
+  const desk = $('desk'), win = $('win'), ghost = $('ghost'), caption = $('caption'), pointer = $('pointer');
+  const third = 1 / 3;
+  const zones = {
+    left: ['Left half', 0, 0, .5, 1], right: ['Right half', .5, 0, .5, 1], top: ['Top half', 0, 0, 1, .5], bottom: ['Bottom half', 0, .5, 1, .5],
+    left23: ['Left two thirds', 0, 0, 2 * third, 1], left13: ['Left third', 0, 0, third, 1], right23: ['Right two thirds', third, 0, 2 * third, 1], right13: ['Right third', 2 * third, 0, third, 1],
+    tl: ['Top left', 0, 0, .5, .5], tr: ['Top right', .5, 0, .5, .5], bl: ['Bottom left', 0, .5, .5, .5], br: ['Bottom right', .5, .5, .5, .5],
+    mid: ['Center third', third, 0, third, 1], max: ['Fills the screen', 0, 0, 1, 1]
+  };
+  const cycles = { left: ['left', 'left23', 'left13'], right: ['right', 'right23', 'right13'] };
+  const start = { x: .2, y: .13, w: .5, h: .7 };
+  let now = { ...start }, before = null, zone = null;
+
+  const area = () => { const s = getComputedStyle(desk), bar = parseFloat(s.getPropertyValue('--bar')), dock = parseFloat(s.getPropertyValue('--dock')); return { bar, w: desk.clientWidth, h: desk.clientHeight - bar - dock }; };
+  function place(el, r, inset = 0) {
+    const a = area();
+    el.style.left = r.x * a.w + inset + 'px'; el.style.top = a.bar + r.y * a.h + inset + 'px';
+    el.style.width = r.w * a.w - 2 * inset + 'px'; el.style.height = r.h * a.h - 2 * inset + 'px';
+  }
+  function move(r) { now = r; place(win, r); }
+  const say = text => { $('spoken').textContent = text; };
+  let captionTimer;
+  function show(text, ms = 1500) { caption.textContent = text; caption.classList.add('on'); clearTimeout(captionTimer); captionTimer = setTimeout(() => caption.classList.remove('on'), ms); }
+  function preview(name) { if (name) { const [, x, y, w, h] = zones[name]; place(ghost, { x, y, w, h }, 5); } ghost.classList.toggle('on', !!name); }
+
+  function snap(name) {
+    const [label, x, y, w, h] = zones[name];
+    if (!before) before = { ...now };
+    zone = name; move({ x, y, w, h }); say(label);
+  }
+  const acts = {
+    left: () => cycle('left'), right: () => cycle('right'),
+    top: () => snap('top'), bottom: () => snap('bottom'), tl: () => snap('tl'), tr: () => snap('tr'), bl: () => snap('bl'), br: () => snap('br'),
+    mid: () => snap('mid'), max: () => snap('max'),
+    back() { if (before) { const r = before; before = null; zone = null; move(r); say('Previous size'); } else acts.center(); },
+    center() { const r = zone === 'max' && before ? before : now; if (zone === 'max') before = null; zone = null; move({ ...r, x: (1 - r.w) / 2, y: (1 - r.h) / 2 }); say('Centered'); }
+  };
+  function cycle(side) { const c = cycles[side], i = c.indexOf(zone); snap(c[(i + 1) % c.length]); }
+  const double = () => { if (zone === 'max') acts.back(); else snap('max'); };
+
+  const keys = [['left', 'Left', '⌃⌥←'], ['right', 'Right', '⌃⌥→'], ['tl', 'Top left', '⌃⌥U'], ['tr', 'Top right', '⌃⌥I'], ['bl', 'Bottom left', '⌃⌥J'], ['br', 'Bottom right', '⌃⌥K'], ['mid', 'Middle', '⌃⌥F'], ['max', 'Fill', '⌃⌥↑'], ['back', 'Previous size', '⌃⌥↓'], ['center', 'Center', '⌃⌥C']];
+  for (const [act, name, combo] of keys) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.append(name, Object.assign(document.createElement('kbd'), { textContent: combo }));
+    b.onclick = () => { stopShow(); acts[act](); show(combo); };
+    $('keys').append(b);
+  }
+  // The same keys, for visitors who press them (on a Mac that runs MacQoL, MacQoL gets them first)
+  const byCode = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'max', ArrowDown: 'back', KeyU: 'tl', KeyI: 'tr', KeyJ: 'bl', KeyK: 'br', KeyF: 'mid', KeyC: 'center' };
+  addEventListener('keydown', e => {
+    if (!e.ctrlKey || !e.altKey || e.metaKey) return;
+    const act = e.shiftKey ? { ArrowUp: 'top', ArrowDown: 'bottom' }[e.code] : byCode[e.code];
+    if (!act) return;
+    e.preventDefault(); stopShow(); acts[act]();
+  });
+
+  // Dragging: same rules as the app. Sides are halves, corners are quarters, the top fills the screen.
+  function zoneAt(px, py) {
+    const w = desk.clientWidth, h = desk.clientHeight, edge = 14, corner = Math.min(70, h / 4);
+    const l = px <= edge, r = px >= w - edge, t = py <= edge + 12, b = py >= h - edge;
+    if ((l && py <= corner) || (t && px <= corner)) return 'tl';
+    if ((r && py <= corner) || (t && px >= w - corner)) return 'tr';
+    if ((l && py >= h - corner) || (b && px <= corner)) return 'bl';
+    if ((r && py >= h - corner) || (b && px >= w - corner)) return 'br';
+    return t ? 'max' : l ? 'left' : r ? 'right' : null;
+  }
+  let grip = null;
+  function grab(px, py) { const a = area(); grip = { px, py, fx: (px / a.w - now.x) / now.w, dy: (py - a.bar) / a.h - now.y, moved: false }; }
+  function dragTo(px, py) {
+    const a = area();
+    if (!grip.moved && Math.hypot(px - grip.px, py - grip.py) < 4) return;
+    grip.moved = true; win.classList.add('held');
+    // Pulled away from where it was snapped, the window gets its old size back under the mouse
+    const size = before || now; before = null; zone = null;
+    move({ x: px / a.w - grip.fx * size.w, y: Math.max(0, (py - a.bar) / a.h - grip.dy), w: size.w, h: size.h });
+    grip.zone = zoneAt(px, py); preview(grip.zone);
+  }
+  function drop() {
+    win.classList.remove('held'); preview(null);
+    const to = grip && grip.moved && grip.zone; grip = null;
+    if (to) { before = { x: start.x, y: start.y, w: now.w, h: now.h }; zone = null; snap(to); }
+  }
+  const local = e => { const r = desk.getBoundingClientRect(); return [Math.min(Math.max(e.clientX - r.left, 0), r.width), Math.min(Math.max(e.clientY - r.top, 0), r.height)]; };
+  let lastDown = 0;
+  $('titlebar').addEventListener('pointerdown', e => {
+    stopShow(); e.preventDefault(); $('titlebar').setPointerCapture(e.pointerId);
+    if (e.timeStamp - lastDown < 350) { lastDown = 0; grip = null; double(); return; }
+    lastDown = e.timeStamp; grab(...local(e));
+  });
+  $('titlebar').addEventListener('pointermove', e => { if (grip) dragTo(...local(e)); });
+  for (const t of ['pointerup', 'pointercancel']) $('titlebar').addEventListener(t, () => { if (grip) drop(); });
+
+  // ---------- A short show until someone takes over ----------
+  let showing = false, visible = false, pos = [0, 0];
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const ease = t => t < .5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2;
+  function setPointer(x, y) { pos = [x, y]; pointer.style.transform = `translate(${x}px, ${y}px)`; }
+  function glide(to, ms, step) {
+    const from = [...pos], t0 = performance.now();
+    return new Promise(done => { (function frame(t) {
+      const k = Math.min(1, Math.max(0, (t - t0) / ms)), e = ease(k), x = from[0] + (to[0] - from[0]) * e, y = from[1] + (to[1] - from[1]) * e;
+      if (!showing) return done();
+      setPointer(x, y); step?.(x, y);
+      k < 1 ? requestAnimationFrame(frame) : done();
+    })(t0); });
+  }
+  async function playShow() {
+    if (showing) return; showing = true;
+    const W = () => desk.clientWidth, H = () => desk.clientHeight;
+    const script = [
+      async () => { before = null; zone = null; move({ ...start }); setPointer(W() * .62, H() * .72); pointer.classList.add('on'); await wait(500); },
+      async () => { const a = area(); await glide([(now.x + now.w * .55) * a.w, a.bar + now.y * a.h + 14], 600); grab(...pos); show('Drag it to the edge', 1900); await wait(150); },
+      async () => { await glide([3, H() * .45], 1000, dragTo); await wait(550); },
+      async () => { drop(); await wait(900); },
+      async () => { pointer.classList.remove('on'); acts.left(); show('⌃⌥←', 800); await wait(950); },
+      async () => { acts.left(); show('⌃⌥←', 800); await wait(950); },
+      async () => { acts.tr(); show('⌃⌥I', 800); await wait(1000); },
+      async () => { acts.max(); show('⌃⌥↑', 800); await wait(1100); },
+      async () => { acts.back(); show('⌃⌥↓', 800); await wait(1500); }
+    ];
+    while (showing) for (const step of script) { if (!showing) break; while (showing && !visible) await wait(300); await step(); }
+  }
+  function stopShow() {
+    if (!showing) return;
+    showing = false; pointer.classList.remove('on'); caption.classList.remove('on');
+    if (grip) { grip = null; win.classList.remove('held'); preview(null); }
+    if (now.x < 0) move({ ...start });
+  }
+
+  // ---------- Clipboard history ----------
+  const copies = [
+    { text: 'https://github.com/ThiloICNS/MacQoL', from: 'Safari', when: '3d ago', pinned: true },
+    { text: 'Thanks for getting in touch! I’ll get back to you by tomorrow.', from: 'Mail', when: '2d ago', pinned: true },
+    { text: 'Meeting moved to Thursday, 10:30', from: 'Calendar', when: '40s ago', more: 'Formatted' },
+    { text: 'Quarterly Report.pdf + 1 more', from: 'Finder', when: '3m ago', kind: 'files' },
+    { text: 'Image (960×540)', from: 'Numbers', when: '7m ago', kind: 'image' },
+    { text: 'let total = items.reduce(0) { $0 + $1.price }', from: 'Xcode', when: '15m ago' },
+    { text: '#FF8000', from: 'MacQoL', when: '25m ago' }
+  ];
+  let picked = 0;
+  const found = () => { const q = $('search').value.trim().toLowerCase(); return [...copies.filter(c => c.pinned), ...copies.filter(c => !c.pinned)].filter(c => !q || `${c.text} ${c.from} ${c.kind || 'text'}`.toLowerCase().includes(q)); };
+  function list() {
+    const items = found(), ul = $('copies'); picked = Math.min(picked, Math.max(0, items.length - 1)); ul.replaceChildren();
+    if (!items.length) { ul.append(Object.assign(document.createElement('li'), { className: 'none', textContent: 'Nothing copied matches that.' })); return; }
+    items.forEach((c, i) => {
+      const li = document.createElement('li'), words = document.createElement('div'), pin = document.createElement('button');
+      li.setAttribute('role', 'option'); li.setAttribute('aria-selected', i === picked);
+      words.append(Object.assign(document.createElement('b'), { textContent: c.text }), Object.assign(document.createElement('small'), { textContent: [c.from, c.when, c.more].filter(Boolean).join(' · ') }));
+      pin.type = 'button'; pin.setAttribute('aria-pressed', !!c.pinned); pin.setAttribute('aria-label', `${c.pinned ? 'Unpin' : 'Pin'} “${c.text}”`);
+      pin.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M5 1h6l-.8 5.2L12.500 9v1.200H8.700V15h-1.400v-4.800H3.500V9l2.300-2.800z"/></svg>';
+      pin.onclick = e => { e.stopPropagation(); c.pinned = !c.pinned; picked = found().indexOf(c); list(); };
+      li.onclick = () => { picked = i; list(); }; li.ondblclick = e => paste(e.shiftKey);
+      li.append(words, pin); ul.append(li);
+    });
+  }
+  let pasteTimer;
+  function paste(plain) {
+    const c = found()[picked]; if (!c) return;
+    $('pasted').textContent = c.kind === 'files' ? (plain ? 'Pasted the file paths' : 'Pasted the files') : c.kind === 'image' ? 'Pasted the image' : plain ? 'Pasted as plain text' : 'Pasted';
+    clearTimeout(pasteTimer); pasteTimer = setTimeout(() => { $('pasted').textContent = ''; }, 1800);
+  }
+  $('search').addEventListener('input', () => { picked = 0; list(); });
+  $('search').addEventListener('keydown', e => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step && !e.altKey) { e.preventDefault(); picked = Math.min(Math.max(picked + step, 0), found().length - 1); list(); $('copies').children[picked]?.scrollIntoView({ block: 'nearest' }); }
+    if (e.key === 'Enter') { e.preventDefault(); paste(e.shiftKey); }
+  });
+
+  // ---------- Live pin ----------
+  const live = $('livedesk'); let done = 31;
+  function progress() {
+    done = done >= 100 ? 0 : done + 1;
+    const left = Math.ceil((100 - done) / 8);
+    for (const p of live.querySelectorAll('.progress')) { p.querySelector('div i').style.width = done + '%'; p.querySelector('small').replaceChildren(done >= 100 ? 'Done' : `${done}%`, Object.assign(document.createElement('span'), { textContent: done >= 100 ? '' : ` · about ${left} min left` })); }
+  }
+  $('uncover').onclick = () => { const open = live.classList.toggle('open'); $('uncover').textContent = open ? 'Put the letter back in front' : 'Move the letter out of the way'; $('uncover').setAttribute('aria-pressed', open); $('front').textContent = open ? 'Video' : 'Notes'; };
+
+  // ---------- Go ----------
+  move(now); list(); progress();
+  addEventListener('resize', () => { win.classList.add('held'); place(win, now); requestAnimationFrame(() => { if (!grip) win.classList.remove('held'); }); });
+  if (!calm) {
+    setInterval(() => { if (!document.hidden) progress(); }, 450);
+    new IntersectionObserver(([e]) => { visible = e.isIntersecting; }, { threshold: .5 }).observe(desk);
+    setTimeout(playShow, 900);
+  }
+})();
+</script>
+</body>
+</html>
