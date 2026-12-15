@@ -1,6 +1,17 @@
 import Foundation
 import ServiceManagement
 
+/// An external display, known again when it's reconnected.
+struct ExternalDisplay: Identifiable, Equatable {
+    /// Its vendor, model and serial number.
+    let id: String
+    let name: String
+
+    static func == (a: ExternalDisplay, b: ExternalDisplay) -> Bool {
+        a.id == b.id
+    }
+}
+
 final class Settings {
     static let shared = Settings()
 
@@ -28,6 +39,7 @@ final class Settings {
         static let skipClipboardHistoryForExcludedApps = "skipClipboardHistoryForExcludedApps"
         static let shortcutPrefix = "shortcut."
         static let appPrefix = "app."
+        static let layoutsForDisplays = "layoutsForDisplays"
     }
 
     private init() {
@@ -206,6 +218,34 @@ final class Settings {
             defaults.removeObject(forKey: Keys.shortcutPrefix + action.rawValue)
         }
         didChange()
+    }
+
+    // MARK: - Layouts
+
+    /// Which saved layout to apply when an external display is connected: by the display's id, its name and
+    /// the layout's id (`WorkspaceSnapshot.id`). For certain displays only, so that connecting a projector
+    /// doesn't put windows on it.
+    private var layoutsForDisplays: [String: [String: String]] {
+        defaults.dictionary(forKey: Keys.layoutsForDisplays) as? [String: [String: String]] ?? [:]
+    }
+
+    /// The layout to apply when `display` is connected, if any. It may since have been deleted.
+    func layout(for display: ExternalDisplay) -> UUID? {
+        layoutsForDisplays[display.id]?["layout"].flatMap(UUID.init(uuidString:))
+    }
+
+    func setLayout(_ layout: UUID?, for display: ExternalDisplay) {
+        var all = layoutsForDisplays
+        all[display.id] = layout.map { ["name": display.name, "layout": $0.uuidString] }
+        defaults.set(all, forKey: Keys.layoutsForDisplays)
+        didChange()
+    }
+
+    /// The displays that have a layout, by name.
+    var displaysWithLayout: [ExternalDisplay] {
+        layoutsForDisplays
+            .map { ExternalDisplay(id: $0.key, name: $0.value["name"] ?? "") }
+            .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
     }
 
     // MARK: - App shortcuts

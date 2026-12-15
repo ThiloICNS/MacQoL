@@ -184,7 +184,8 @@ final class SettingsModel: ObservableObject {
             Settings.didChangeNotification,
             FeatureGate.didChangeNotification,
             .macQoLHotkeysDidChange,
-            WorkspaceManager.didChangeNotification
+            WorkspaceManager.didChangeNotification,
+            NSApplication.didChangeScreenParametersNotification // For the displays in the Layouts tab
         ]
         for name in names {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -419,6 +420,28 @@ final class SettingsModel: ObservableObject {
 
     var layouts: [WorkspaceSnapshot] {
         WorkspaceManager.shared.snapshots
+    }
+
+    /// The external displays to pick a layout for: those connected now, and those that have one.
+    var displays: [ExternalDisplay] {
+        let withLayout = Settings.shared.displaysWithLayout.filter { layoutID(for: $0).wrappedValue != nil }
+        return Self.displaysToList(connected: ExternalDisplay.connected, withLayout: withLayout)
+    }
+
+    static func displaysToList(connected: [ExternalDisplay], withLayout: [ExternalDisplay]) -> [ExternalDisplay] {
+        (connected + withLayout).reduce(into: []) { list, display in
+            if !list.contains(display) {
+                list.append(display)
+            }
+        }
+    }
+
+    /// The id of the layout to apply when `display` is connected. Nil also when that layout was deleted since.
+    func layoutID(for display: ExternalDisplay) -> Binding<UUID?> {
+        Binding(
+            get: { [self] in layouts.first { $0.id == Settings.shared.layout(for: display) }?.id },
+            set: { Settings.shared.setLayout($0, for: display) }
+        )
     }
 
     func saveCurrentLayout() {
@@ -656,6 +679,31 @@ private struct LayoutsSettingsView: View {
                     Text("No saved window layouts yet")
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(model.displays) { display in
+                    HStack {
+                        Text("When “\(display.name)” is connected, apply")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Picker("Layout for \(display.name)", selection: model.layoutID(for: display)) {
+                            Text("No Layout").tag(UUID?.none)
+                            ForEach(model.layouts) { snapshot in
+                                Text(snapshot.name).tag(UUID?.some(snapshot.id))
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 180)
+                        .disabled(model.layouts.isEmpty)
+                        Spacer(minLength: 0)
+                    }
+                }
+                Text(model.displays.isEmpty
+                    ? "Connect an external display to pick a layout that’s applied whenever it’s connected again."
+                    : "Only windows that are open then are moved; no apps are opened.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(8)

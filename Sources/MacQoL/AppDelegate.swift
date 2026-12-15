@@ -69,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         center.addObserver(self, selector: #selector(stateDidChange), name: FeatureGate.didChangeNotification, object: nil)
         center.addObserver(self, selector: #selector(stateDidChange), name: WorkspaceManager.didChangeNotification, object: nil)
 
+        DisplayWatcher.shared.onConnected = { displays in
+            WorkspaceManager.shared.displaysConnected(displays)
+        }
+        DisplayWatcher.shared.start()
         // Before the shortcuts are live, so an app shortcut knows which app to go back to
         AppSwitcher.shared.start()
         // Shortcuts don't need Accessibility permission; the mouse features do (event tap)

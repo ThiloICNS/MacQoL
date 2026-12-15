@@ -223,9 +223,49 @@ final class WorkspaceManager {
         apply(snapshots[index])
     }
 
+    /// `displays` were just connected: applies the layout picked for one of them in Settings, if there is one.
+    /// That happens by itself, so it only moves windows that are open, and says nothing if it can't.
+    func displaysConnected(_ displays: [ExternalDisplay]) {
+        guard let snapshot = layout(for: displays) else {
+            return
+        }
+        guard !FeatureGate.shared.isPaused, AccessibilityHelper.isTrusted else {
+            Log.windows.notice("Display connected: its layout not applied, MacQoL is paused or has no Accessibility permission")
+            return
+        }
+        Log.windows.notice("Display connected: applying its layout")
+        apply(snapshot, openWindowsOnly: true)
+    }
+
+    /// The layout of the first of `displays` that has one.
+    func layout(for displays: [ExternalDisplay]) -> WorkspaceSnapshot? {
+        displays.lazy.compactMap { display in
+            Settings.shared.layout(for: display).flatMap { id in self.snapshots.first { $0.id == id } }
+        }.first
+    }
+
+    /// What applying a layout does about one of its apps.
+    enum AppStep {
+        case placeWindows
+        case show
+        case open
+        case leaveAlone
+    }
+
+    static func step(isRunning: Bool, isHidden: Bool, openWindowsOnly: Bool) -> AppStep {
+        if isRunning && !isHidden {
+            return .placeWindows
+        }
+        if openWindowsOnly {
+            return .leaveAlone
+        }
+        return isRunning ? .show : .open
+    }
+
     /// Puts the layout's windows back in place. Apps that aren't running are opened, and their windows placed
-    /// once they appear. A second apply while one is still running is ignored.
-    func apply(_ snapshot: WorkspaceSnapshot) {
+    /// once they appear; with `openWindowsOnly`, only windows that are open are moved. A second apply while one
+    /// is still running is ignored.
+    func apply(_ snapshot: WorkspaceSnapshot, openWindowsOnly: Bool = false) {
         guard AccessibilityHelper.isTrusted else {
             HUDToast.show("Grant Accessibility permission to apply layouts")
             return
@@ -242,16 +282,24 @@ final class WorkspaceManager {
             let targets = placements.map {
                 WindowTarget(title: $0.windowTitle, frame: Self.targetFrame(for: $0, screens: screens))
             }
-            if let app = runningApps.first(where: { $0.bundleIdentifier == bundleID && !$0.isTerminated }) {
-                if app.isHidden {
-                    // Hidden with ⌘H: shown again, and its windows placed once they can be read
-                    app.unhide()
-                    unhidden.append((app.processIdentifier, targets))
-                } else {
+            let app = runningApps.first { $0.bundleIdentifier == bundleID && !$0.isTerminated }
+            switch Self.step(isRunning: app != nil, isHidden: app?.isHidden ?? false, openWindowsOnly: openWindowsOnly) {
+            case .placeWindows:
+                if let app {
                     running.append((app.processIdentifier, app.localizedName ?? bundleID, app.bundleURL, targets))
                 }
-            } else if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
-                toLaunch.append((appURL, targets))
+            case .show:
+                // Hidden with ⌘H: shown again, and its windows placed once they can be read
+                if let app {
+                    app.unhide()
+                    unhidden.append((app.processIdentifier, targets))
+                }
+            case .open:
+                if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                    toLaunch.append((appURL, targets))
+                }
+            case .leaveAlone:
+                break
             }
         }
 
@@ -296,7 +344,7 @@ final class WorkspaceManager {
             for app in running {
                 if let placed = Self.place(app.targets, inAppWithPID: app.pid) {
                     moved += placed
-                } else {
+                } else if !openWindowsOnly {
                     windowless.append(app)
                 }
             }
@@ -318,8 +366,10 @@ final class WorkspaceManager {
                         }
                     }
                 }
-                HUDToast.show(Self.appliedMessage(name: name, moved: moved, opening: opening, showing: showing,
-                                                  reopening: windowless.map(\.name)))
+                if moved > 0 || !openWindowsOnly {
+                    HUDToast.show(Self.appliedMessage(name: name, moved: moved, opening: opening, showing: showing,
+                                                      reopening: windowless.map(\.name)))
+                }
                 group.leave()
             }
         }
