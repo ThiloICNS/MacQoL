@@ -4,6 +4,8 @@
 
 Free and open source (MIT). Native Swift without dependencies, no account, and no network access: nothing you copy, capture or type leaves your Mac. "QoL" is for quality of life.
 
+![MacQoL's clipboard history, a shortcut per app, live pins, drop shelf and scratchpad](docs/overview.png)
+
 ## What it can stand in for
 
 | If you use… | MacQoL has |
