@@ -22,7 +22,7 @@
   "url": "https://thiloicns.github.io/MacQoL/",
   "applicationCategory": "UtilitiesApplication",
   "operatingSystem": "macOS 13 or later",
-  "softwareVersion": "1.0.0",
+  "softwareVersion": "1.0.1",
   "downloadUrl": "https://github.com/ThiloICNS/MacQoL/releases/latest",
   "license": "https://github.com/ThiloICNS/MacQoL/blob/main/LICENSE",
   "image": "https://thiloicns.github.io/MacQoL/overview.png",
@@ -324,7 +324,7 @@ details { margin-top: 34px; } summary { cursor: pointer; font-weight: 650; }
       <li><div>Download the zip from the <a href="https://github.com/ThiloICNS/MacQoL/releases/latest">latest release</a>, open it, and move MacQoL to your Applications folder.</div></li>
       <li><div>Open MacQoL. <b>macOS will block it</b>, because Apple hasn’t checked it: that takes a paid developer account, which this project doesn’t have. Dismiss the warning.</div></li>
       <li><div>Go to System Settings → Privacy &amp; Security, scroll down to the line about MacQoL, and click <b>Open Anyway</b>. On macOS 13 and 14, right-click MacQoL and choose Open instead. You’ll find MacQoL in the menu bar.</div></li>
-      <li><div>Let MacQoL control other apps, so it can move windows and paste. Up to macOS 27.2, it asks you, and you allow it. <b>On macOS 27.3 or later</b>, go to System Settings → Privacy &amp; Security → System &amp; App Protection Override, click <b>+</b> and choose MacQoL. Then pick the button that overrides the system protections. “Choose Apps” isn’t enough, because MacQoL moves the windows of all your apps.</div></li>
+      <li><div>Let MacQoL control other apps, so it can move windows and paste. Up to macOS 27.2, it asks you, and you allow it. <b>On macOS 27.3 or later</b>, macOS doesn’t ask, so MacQoL shows you the steps: under Privacy &amp; Security → System &amp; App Protection Override, click <b>+</b> and choose MacQoL, then pick the button that overrides the system protections. “Choose Apps” isn’t enough, because MacQoL moves the windows of all your apps.</div></li>
     </ol>
     <p class="note">macOS 27 warns about everything an app with that permission could do, such as reading your data and watching what you type. <a href="#privacy">What MacQoL does with it</a> is above, and <a href="https://support.apple.com/149699">Apple explains the choice</a>.</p>
     <p class="note">You’d rather not run something Apple hasn’t checked? That’s sensible. The whole source is on GitHub, and building it yourself takes a minute with Xcode or its Command Line Tools:</p>

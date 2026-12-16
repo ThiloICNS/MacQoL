@@ -337,7 +337,7 @@ final class ScreenRulerOverlay {
     /// `screencapture` gets this long. A hung capture would otherwise keep `isStarting` set, and with it
     /// MacQoL's own click features off (EventManager skips them while measuring).
     private static let captureTimeout: TimeInterval = 5
-    private static let permissionHint = "Allow MacQoL in Privacy & Security → Screen Recording"
+    static let permissionHint = "Allow MacQoL in Privacy & Security → Screen Recording"
 
     private var panel: RulerPanel?
     private var isStarting = false

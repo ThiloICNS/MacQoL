@@ -5,7 +5,9 @@ final class EventManager {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var watchdogTimer: Timer?
+    private var permissionTimer: Timer?
     private var observersInstalled = false
+    private var isTapFailureLogged = false
     private let previewOverlay = PreviewOverlay()
     private let smoothScroller = SmoothScroller()
 
@@ -61,6 +63,9 @@ final class EventManager {
     private var shakeReversalTimes: [CFAbsoluteTime] = []
     private var shakeTriggeredThisDrag = false
 
+    /// Called on the main thread when the tap was removed because MacQoL may no longer control other apps.
+    var onPermissionLost: (() -> Void)?
+
     var isRunning: Bool {
         eventTap != nil
     }
@@ -104,7 +109,10 @@ final class EventManager {
             },
             userInfo: userInfo
         ) else {
-            NSLog("MacQoL: Failed to create CGEventTap.")
+            if !isTapFailureLogged {
+                isTapFailureLogged = true // Once is enough: MacQoL tries again every 2 s
+                NSLog("MacQoL: Failed to create CGEventTap.")
+            }
             return false
         }
 
@@ -116,19 +124,38 @@ final class EventManager {
         self.runLoopSource = source
         installSystemObserversIfNeeded()
         startWatchdog()
+        watchPermission()
         return true
     }
 
     func stop() {
         watchdogTimer?.invalidate()
         watchdogTimer = nil
+        permissionTimer?.invalidate()
+        permissionTimer = nil
         tearDownTap()
+    }
+
+    /// If the user takes the permission away, macOS keeps the tap but sends it nothing, other apps report: every
+    /// click on the Mac then waits for an answer that never comes, until the tap is gone. macOS doesn't tell, so
+    /// MacQoL looks every second (the answer is kept in memory, which makes that free).
+    private func watchPermission() {
+        permissionTimer?.invalidate()
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, !AccessibilityHelper.isTrusted else { return }
+            self.stop()
+            Log.windows.notice("Mouse features stopped: MacQoL may no longer control other apps")
+            self.onPermissionLost?()
+        }
+        RunLoop.main.add(timer, forMode: .common) // Also while a menu or a dialog is open
+        permissionTimer = timer
     }
 
     private func tearDownTap() {
         smoothScroller.stop()
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap) // Or the window server keeps it, switched off, until MacQoL quits
         }
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
@@ -180,11 +207,12 @@ final class EventManager {
     }
 
     private func ensureTapEnabled() {
+        guard AccessibilityHelper.isTrusted else { return } // See watchPermission
         if let tap = eventTap {
             if !CGEvent.tapIsEnabled(tap: tap) {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
-        } else if AccessibilityHelper.isTrusted {
+        } else {
             _ = start()
         }
     }
@@ -193,7 +221,7 @@ final class EventManager {
 
     private func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = eventTap {
+            if let tap = eventTap, AccessibilityHelper.isTrusted { // See watchPermission
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
             return Unmanaged.passUnretained(event)

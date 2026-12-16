@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         didWritePasteboard: { ClipboardManager.shared.ignoreCurrentChangeCount() }
     )
     private var permissionTimer: Timer?
+    private var isPermissionNoticed = false
 
     private var statusMenuItem: NSMenuItem!
     private var pauseItem: NSMenuItem!
@@ -52,6 +53,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Diagnostics.tapState = { [weak self] in
             guard let manager = self?.eventManager, manager.isRunning else { return .notInstalled }
             return manager.isTapEnabled ? .running : .switchedOff
+        }
+        eventManager.onPermissionLost = { [weak self] in
+            self?.permissionLost()
         }
         eventManager.onDragShakeDetected = { quartzPt in
             DropShelfWindow.shared.summonFromShake(atQuartzPoint: quartzPt)
@@ -326,7 +330,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshMenuState() {
         let paused = FeatureGate.shared.isPaused
-        if eventManager.isRunning {
+        if AccessibilityHelper.access == .someApps {
+            statusMenuItem.title = "Allowed for Some Apps Only…"
+            statusMenuItem.isEnabled = true
+        } else if eventManager.isRunning {
             statusMenuItem.title = paused ? "MacQoL — Paused" : "MacQoL — Active"
             statusMenuItem.isEnabled = false
         } else {
@@ -380,41 +387,70 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Permissions
 
-    /// Shortcuts that act on other apps are only registered once Accessibility is granted (see
-    /// `HotkeyAction.needsAccessibility`), so registration is refreshed when the permission arrives.
     private func startOrPollPermissions() {
-        if AccessibilityHelper.isTrusted && eventManager.start() {
-            permissionTimer?.invalidate()
-            permissionTimer = nil
-            HotkeyManager.shared.refresh()
-            refreshMenuState()
-            return
-        }
+        if startPermittedFeatures() { return }
 
         AccessibilityHelper.requestAccessibilityPermission()
+        if AccessibilityHelper.isAddedByHand {
+            // Not right away: while a user logs in, macOS can deny for a moment what MacQoL is allowed to do
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                if !AccessibilityHelper.isTrusted {
+                    PermissionGuide.shared.show()
+                }
+            }
+        }
         refreshMenuState()
+        pollPermission()
+    }
 
+    /// The mouse features are off already. Window shortcuts go too, so their keys reach the apps; everything comes
+    /// back with the permission. Doesn't ask for it: the user just took it away, or macOS denies it for a moment.
+    private func permissionLost() {
+        isPermissionNoticed = false
+        HotkeyManager.shared.refresh()
+        refreshMenuState()
+        pollPermission()
+    }
+
+    private func pollPermission() {
         permissionTimer?.invalidate()
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] timer in
             guard let self else {
                 timer.invalidate()
                 return
             }
-            if AccessibilityHelper.isTrusted && self.eventManager.start() {
+            if self.startPermittedFeatures() {
                 timer.invalidate()
                 self.permissionTimer = nil
-                HotkeyManager.shared.refresh()
-                self.refreshMenuState()
             }
         }
+    }
+
+    /// Starts what needs the permission to control other apps, if MacQoL has it. False while the mouse features
+    /// can't run: with only some apps allowed, macOS may refuse them.
+    private func startPermittedFeatures() -> Bool {
+        guard AccessibilityHelper.isTrusted else { return false }
+        let isRunning = eventManager.start()
+        if isRunning || !isPermissionNoticed {
+            isPermissionNoticed = true
+            // Shortcuts that act on other apps are only registered once it's granted (see
+            // `HotkeyAction.needsAccessibility`)
+            HotkeyManager.shared.refresh()
+            refreshMenuState()
+        }
+        return isRunning
     }
 
     // MARK: - Actions (deferred after menu dismissal where UI opens)
 
     @objc private func requestPermission() {
-        AccessibilityHelper.requestAccessibilityPermission()
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
+        if PermissionGuide.isNeeded {
+            DispatchQueue.main.async {
+                PermissionGuide.shared.show()
+            }
+        } else {
+            AccessibilityHelper.requestAccessibilityPermission()
+            AccessibilityHelper.openPrivacySettings()
         }
     }
 

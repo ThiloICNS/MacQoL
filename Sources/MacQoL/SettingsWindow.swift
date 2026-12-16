@@ -247,13 +247,6 @@ final class SettingsModel: ObservableObject {
         }
     }
 
-    /// Opens a Privacy & Security pane in System Settings.
-    func openPrivacySettings(_ anchor: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
     deinit {
         observers.forEach(NotificationCenter.default.removeObserver)
     }
@@ -838,11 +831,11 @@ private struct DiagnosticsSettingsView: View {
                 Section("Permissions") {
                     StatusRow(
                         title: AccessibilityHelper.permissionName,
-                        state: d.accessibilityGranted ? .good : .bad,
-                        detail: d.accessibilityGranted
-                            ? "Granted"
-                            : "Not granted: the mouse and window features and pasting are off",
-                        action: ("Open Settings…", { model.openPrivacySettings("Privacy_Accessibility") })
+                        state: accessState(d.access),
+                        detail: accessDetail(d.access),
+                        action: PermissionGuide.isNeeded
+                            ? ("Show Steps…", { PermissionGuide.shared.show() })
+                            : ("Open Settings…", { AccessibilityHelper.openPrivacySettings() })
                     )
                     StatusRow(
                         title: "Screen Recording",
@@ -850,13 +843,13 @@ private struct DiagnosticsSettingsView: View {
                         detail: d.screenRecordingReported
                             ? "macOS reports it granted"
                             : "macOS reports it not granted (this can lag until MacQoL restarts). Text extraction, pins and the ruler need it",
-                        action: ("Open Settings…", { model.openPrivacySettings("Privacy_ScreenCapture") })
+                        action: ("Open Settings…", { AccessibilityHelper.openPrivacySettings("Privacy_ScreenCapture") })
                     )
                     StatusRow(
                         title: "Files & Folders",
                         state: .neutral,
                         detail: "macOS asks the first time you paste files from Desktop, Documents or Downloads",
-                        action: ("Open Settings…", { model.openPrivacySettings("Privacy_FilesAndFolders") })
+                        action: ("Open Settings…", { AccessibilityHelper.openPrivacySettings("Privacy_FilesAndFolders") })
                     )
                 }
                 Section("Status") {
@@ -902,6 +895,22 @@ private struct DiagnosticsSettingsView: View {
         .formStyle(.grouped)
         .onAppear {
             model.refreshDiagnostics()
+        }
+    }
+
+    private func accessState(_ access: AccessibilityHelper.Access) -> StatusRow.State {
+        switch access {
+        case .none: return .bad
+        case .someApps: return .warning
+        case .allApps: return .good
+        }
+    }
+
+    private func accessDetail(_ access: AccessibilityHelper.Access) -> String {
+        switch access {
+        case .none: return "Not granted: the mouse and window features and pasting are off"
+        case .someApps: return "macOS reports it granted for some apps only: in all others, window shortcuts and pasting do nothing"
+        case .allApps: return "Granted"
         }
     }
 }

@@ -30,7 +30,7 @@ struct DiagnosticsSnapshot: Equatable {
         let note: String
     }
 
-    var accessibilityGranted: Bool
+    var access: AccessibilityHelper.Access
     /// What `CGPreflightScreenCaptureAccess` says; it can stay false until MacQoL restarts after access is given.
     var screenRecordingReported: Bool
     var tapState: TapState
@@ -130,7 +130,7 @@ enum Diagnostics {
             try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         }
         return DiagnosticsSnapshot(
-            accessibilityGranted: AXIsProcessTrusted(),
+            access: AccessibilityHelper.access,
             screenRecordingReported: CGPreflightScreenCaptureAccess(),
             tapState: tapState,
             isPaused: isPaused,
@@ -190,7 +190,7 @@ enum Diagnostics {
         out.append("Displays: \(s.displays.joined(separator: ", "))")
         out.append("")
         out.append("Permissions")
-        out.append("  \(AccessibilityHelper.permissionName): \(s.accessibilityGranted ? "granted" : "not granted")")
+        out.append("  \(AccessibilityHelper.permissionName): \(accessText(s.access))")
         out.append("  Screen Recording: macOS reports \(s.screenRecordingReported ? "granted" : "not granted") (can lag until MacQoL restarts)")
         out.append("  Files & Folders: macOS asks the first time you paste files from Desktop, Documents or Downloads")
         out.append("")
@@ -236,6 +236,14 @@ enum Diagnostics {
         case .adHoc: return "ad-hoc signed (needs its permissions again after every build)"
         case .unsigned: return "not signed"
         case .unknown: return "signing unknown"
+        }
+    }
+
+    private static func accessText(_ access: AccessibilityHelper.Access) -> String {
+        switch access {
+        case .none: return "not granted"
+        case .someApps: return "macOS reports it granted for some apps only"
+        case .allApps: return "granted"
         }
     }
 

@@ -32,7 +32,7 @@ final class ScreenToolsManager {
     func captureAndOCR() {
         runInteractiveCapture { [weak self] capture in
             guard let self, let capture else { return }
-            self.recognizeAndCopyText(from: capture.image)
+            self.recognizeAndCopyText(from: capture.image, lacksPermission: capture.lacksPermission)
         }
     }
 
@@ -61,6 +61,9 @@ final class ScreenToolsManager {
             self.activePins[pin.id] = pin
             self.onPinsCountChanged?()
             pin.show()
+            if capture.lacksPermission {
+                HUDToast.show(ScreenRulerOverlay.permissionHint, duration: 3)
+            }
             if live {
                 pin.setLive(true)
                 if !pin.isLive {
@@ -89,6 +92,8 @@ final class ScreenToolsManager {
         let selection: CGRect?
         /// The window it shows, if that can be followed live.
         let source: PinSource?
+        /// MacQoL doesn't seem to be allowed to record the screen: the picture may show no more than the desktop.
+        let lacksPermission: Bool
     }
 
     /// `selection` and `mouseUp` in AppKit coordinates.
@@ -128,6 +133,9 @@ final class ScreenToolsManager {
         captureEndAppKit = nil
 
         DispatchQueue.global(qos: .userInitiated).async {
+            // Up to macOS 27.2, macOS itself asks for the permission. Only a warning: the check can be wrong (see
+            // ScreenRulerOverlay)
+            let lacksPermission = AccessibilityHelper.isAddedByHand && !CGPreflightScreenCaptureAccess()
             // Process, file I/O and decoding stay off the main thread. -i: interactive selection, -o: omit window shadow
             let rep = Self.screencapture(["-i", "-o"])
 
@@ -137,6 +145,9 @@ final class ScreenToolsManager {
                 self.isCapturing = false
 
                 guard let rep else {
+                    if lacksPermission {
+                        HUDToast.show(ScreenRulerOverlay.permissionHint, duration: 3)
+                    }
                     completion(nil)
                     return
                 }
@@ -168,7 +179,13 @@ final class ScreenToolsManager {
                     DispatchQueue.main.async {
                         let image = NSImage(size: pointSize)
                         image.addRepresentation(solid)
-                        completion(Capture(image: image, pointSize: pointSize, selection: selection, source: source))
+                        completion(Capture(
+                            image: image,
+                            pointSize: pointSize,
+                            selection: selection,
+                            source: source,
+                            lacksPermission: lacksPermission
+                        ))
                     }
                 }
             }
@@ -221,7 +238,7 @@ final class ScreenToolsManager {
 
     // MARK: - Vision OCR
 
-    func recognizeAndCopyText(from image: NSImage) {
+    private func recognizeAndCopyText(from image: NSImage, lacksPermission: Bool = false) {
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             HUDToast.show("OCR failed to read image")
             return
@@ -236,7 +253,11 @@ final class ScreenToolsManager {
                 return
             }
             guard let content = VisionReader.clipboardContent(for: result) else {
-                HUDToast.show("No text or code found in selection")
+                if lacksPermission {
+                    HUDToast.show(ScreenRulerOverlay.permissionHint, duration: 3)
+                } else {
+                    HUDToast.show("No text or code found in selection")
+                }
                 return
             }
             DispatchQueue.main.async {

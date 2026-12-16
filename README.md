@@ -98,9 +98,9 @@ Download the zip from the [latest release](https://github.com/ThiloICNS/MacQoL/r
 2. Go to **System Settings → Privacy & Security**, scroll down to the line about MacQoL, and click **Open Anyway**. (On macOS 13 and 14, right-click MacQoL and choose **Open** instead.)
 3. Let MacQoL control other apps, so it can move windows and paste (see [Permissions](#permissions)).
    - **Up to macOS 27.2:** MacQoL asks you, and you allow it.
-   - **macOS 27.3 or later:** go to **System Settings → Privacy & Security → System & App Protection Override** (not **Accessibility**, which is for screen readers and the like), click **+** and choose MacQoL. Then pick the button that overrides the system protections and confirm the warnings. **Choose Apps** isn't enough, because MacQoL moves the windows of all your apps. [Apple explains the choice here](https://support.apple.com/149699).
+   - **macOS 27.3 or later:** macOS no longer asks, so MacQoL shows you the steps. Under **System Settings → Privacy & Security → System & App Protection Override** (not **Accessibility**, which is for screen readers and the like), click **+** and choose MacQoL. Then pick the button that overrides the system protections and confirm the warnings. **Choose Apps** isn't enough, because MacQoL moves the windows of all your apps. [Apple explains the choice here](https://support.apple.com/149699).
 
-To update, quit MacQoL and replace it with the new one.
+To update, quit MacQoL and replace it with the new one. macOS may block the new one again (steps 1 and 2). MacQoL keeps its permissions.
 
 ## Build it yourself
 This takes Xcode 15 or later, or just its Command Line Tools (Swift 5.9 or later). To install the tools: `xcode-select --install`.

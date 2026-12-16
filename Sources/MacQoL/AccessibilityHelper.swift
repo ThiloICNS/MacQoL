@@ -49,9 +49,59 @@ final class AccessibilityHelper {
         AXIsProcessTrusted()
     }
 
+    /// Up to macOS 27.2, macOS asks the user then. Later ones show nothing (see `isAddedByHand`), but can offer
+    /// MacQoL when the user adds an app to the list.
     static func requestAccessibilityPermission() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
+    }
+
+    /// Which apps macOS lets MacQoL control. Only for telling people: what runs depends on `isTrusted`.
+    enum Access {
+        case none
+        /// From macOS 27.3 on, people can pick single apps. `isTrusted` is true then too.
+        case someApps
+        case allApps
+    }
+
+    static var access: Access {
+        access(isTrusted: isTrusted, isTrustedForAllApps: isTrustedForAllApps)
+    }
+
+    static func access(isTrusted: Bool, isTrustedForAllApps: Bool?) -> Access {
+        guard isTrusted else { return .none }
+        return isTrustedForAllApps == false ? .someApps : .allApps
+    }
+
+    /// Nil before macOS 27.3, which is the first to know the question. Its two constants are looked up by name:
+    /// older SDKs don't have them, and MacQoL has to build with those too.
+    private static var isTrustedForAllApps: Bool? {
+        guard let option = systemString("kAXTrustedCheckOptionTargetBundleIdentifier"),
+              let allApps = systemString("kAXTrustedCheckTargetAllApplications") else {
+            return nil
+        }
+        return AXIsProcessTrustedWithOptions([option: allApps] as CFDictionary)
+    }
+
+    /// The value of a string constant from one of the system's frameworks, or nil if this macOS doesn't have it.
+    static func systemString(_ name: String) -> String? {
+        let anyFramework = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT, which Swift doesn't import
+        return dlsym(anyFramework, name).map { $0.load(as: CFString.self) as String }
+    }
+
+    /// From macOS 27.3 on, macOS no longer asks whether MacQoL may control other apps or record the screen:
+    /// people add it to those lists under Privacy & Security themselves.
+    static let isAddedByHand = isAddedByHand(on: ProcessInfo.processInfo.operatingSystemVersion)
+
+    static func isAddedByHand(on macOS: OperatingSystemVersion) -> Bool {
+        (macOS.majorVersion, macOS.minorVersion) >= (27, 3)
+    }
+
+    /// Opens a list under Privacy & Security. "Privacy_Accessibility" is the one called `permissionName`.
+    static func openPrivacySettings(_ list: String = "Privacy_Accessibility") {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(list)") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     /// What System Settings calls the permission behind `isTrusted`, for texts that send people there.
