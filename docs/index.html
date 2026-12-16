@@ -311,7 +311,7 @@ details { margin-top: 34px; } summary { cursor: pointer; font-weight: 650; }
     <dl class="facts">
       <div><dt>It never sees what you type</dt><dd>MacQoL tells macOS which shortcuts it wants and only hears about those. The one thing it follows is the mouse.</dd></div>
       <div><dt>It never goes online</dt><dd>There is no account, no tracking and no update check. Text recognition runs on your Mac, with Apple’s own software.</dd></div>
-      <div><dt>It asks for what it needs</dt><dd>Accessibility to move windows and paste. Screen Recording for text, pins and the ruler. Desktop, Documents or Downloads only when you paste files copied from there.</dd></div>
+      <div><dt>It asks for what it needs</dt><dd>Control over other apps, to move windows and paste. Screen recording for text, pins and the ruler. Desktop, Documents or Downloads only when you paste files copied from there.</dd></div>
       <div><dt>It stays out of the apps you choose</dt><dd>Exclude an app, and its keys and clicks reach it untouched. What you copy there isn’t recorded either.</dd></div>
     </dl>
   </div>
@@ -323,9 +323,10 @@ details { margin-top: 34px; } summary { cursor: pointer; font-weight: 650; }
     <ol class="steps">
       <li><div>Download the zip from the <a href="https://github.com/ThiloICNS/MacQoL/releases/latest">latest release</a>, open it, and move MacQoL to your Applications folder.</div></li>
       <li><div>Open MacQoL. <b>macOS will block it</b>, because Apple hasn’t checked it: that takes a paid developer account, which this project doesn’t have. Dismiss the warning.</div></li>
-      <li><div>Go to System Settings → Privacy &amp; Security, scroll down to the line about MacQoL, and click <b>Open Anyway</b>. On macOS 13 and 14, right-click MacQoL and choose Open instead.</div></li>
-      <li><div>When MacQoL asks for Accessibility, allow it. You’ll find MacQoL in the menu bar.</div></li>
+      <li><div>Go to System Settings → Privacy &amp; Security, scroll down to the line about MacQoL, and click <b>Open Anyway</b>. On macOS 13 and 14, right-click MacQoL and choose Open instead. You’ll find MacQoL in the menu bar.</div></li>
+      <li><div>Let MacQoL control other apps, so it can move windows and paste. Up to macOS 27.2, it asks you, and you allow it. <b>On macOS 27.3 or later</b>, go to System Settings → Privacy &amp; Security → System &amp; App Protection Override, click <b>+</b> and choose MacQoL. Then pick the button that overrides the system protections. “Choose Apps” isn’t enough, because MacQoL moves the windows of all your apps.</div></li>
     </ol>
+    <p class="note">macOS 27 warns about everything an app with that permission could do, such as reading your data and watching what you type. <a href="#privacy">What MacQoL does with it</a> is above, and <a href="https://support.apple.com/149699">Apple explains the choice</a>.</p>
     <p class="note">You’d rather not run something Apple hasn’t checked? That’s sensible. The whole source is on GitHub, and building it yourself takes a minute with Xcode or its Command Line Tools:</p>
     <pre>git clone https://github.com/ThiloICNS/MacQoL
 cd MacQoL

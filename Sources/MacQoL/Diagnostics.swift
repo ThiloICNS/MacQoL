@@ -18,7 +18,7 @@ struct DiagnosticsSnapshot: Equatable {
     enum Signing: Equatable {
         /// Signed with a certificate (its name): macOS keeps MacQoL's permissions across builds.
         case certificate(String)
-        /// Ad-hoc signed: macOS treats every build as a new app and asks for its permissions again.
+        /// Ad-hoc signed: macOS treats every build as a new app, which needs its permissions again.
         case adHoc
         case unsigned
         case unknown
@@ -190,7 +190,7 @@ enum Diagnostics {
         out.append("Displays: \(s.displays.joined(separator: ", "))")
         out.append("")
         out.append("Permissions")
-        out.append("  Accessibility: \(s.accessibilityGranted ? "granted" : "not granted")")
+        out.append("  \(AccessibilityHelper.permissionName): \(s.accessibilityGranted ? "granted" : "not granted")")
         out.append("  Screen Recording: macOS reports \(s.screenRecordingReported ? "granted" : "not granted") (can lag until MacQoL restarts)")
         out.append("  Files & Folders: macOS asks the first time you paste files from Desktop, Documents or Downloads")
         out.append("")
@@ -233,7 +233,7 @@ enum Diagnostics {
     static func signingText(_ signing: DiagnosticsSnapshot.Signing) -> String {
         switch signing {
         case .certificate(let name): return "signed with “\(name)”"
-        case .adHoc: return "ad-hoc signed (macOS asks for its permissions again after every build)"
+        case .adHoc: return "ad-hoc signed (needs its permissions again after every build)"
         case .unsigned: return "not signed"
         case .unknown: return "signing unknown"
         }
@@ -243,7 +243,7 @@ enum Diagnostics {
         switch state {
         case .running: return "running"
         case .switchedOff: return "switched off by macOS (MacQoL turns them back on within 15 s)"
-        case .notInstalled: return "not running (needs Accessibility permission)"
+        case .notInstalled: return "not running (needs “\(AccessibilityHelper.permissionName)”)"
         }
     }
 

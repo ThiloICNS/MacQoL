@@ -133,7 +133,7 @@ final class WorkspaceManager {
     /// stored, with nil if nothing was saved.
     func captureCurrent(name: String, replacingID: UUID? = nil, completion: ((WorkspaceSnapshot?) -> Void)? = nil) {
         guard AccessibilityHelper.isTrusted else {
-            HUDToast.show("Grant Accessibility permission to save layouts")
+            HUDToast.show("Grant “\(AccessibilityHelper.permissionName)” to save layouts", duration: 3)
             completion?(nil)
             return
         }
@@ -230,7 +230,7 @@ final class WorkspaceManager {
             return
         }
         guard !FeatureGate.shared.isPaused, AccessibilityHelper.isTrusted else {
-            Log.windows.notice("Display connected: its layout not applied, MacQoL is paused or has no Accessibility permission")
+            Log.windows.notice("Display connected: its layout not applied, MacQoL is paused or may not control other apps")
             return
         }
         Log.windows.notice("Display connected: applying its layout")
@@ -267,7 +267,7 @@ final class WorkspaceManager {
     /// is still running is ignored.
     func apply(_ snapshot: WorkspaceSnapshot, openWindowsOnly: Bool = false) {
         guard AccessibilityHelper.isTrusted else {
-            HUDToast.show("Grant Accessibility permission to apply layouts")
+            HUDToast.show("Grant “\(AccessibilityHelper.permissionName)” to apply layouts", duration: 3)
             return
         }
         guard !isApplying else { return }

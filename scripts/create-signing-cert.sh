@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Creates a self-signed code-signing certificate for local MacQoL builds. Run it once.
 #
-# macOS ties privacy permissions such as Accessibility to an app's code signature. An ad-hoc
-# signature changes with every build, so each rebuild loses the permission. Signing every build
-# with the same certificate keeps it. The certificate is only for this Mac: nobody else trusts it,
-# and it can't be used to distribute or notarize apps.
+# macOS ties an app's privacy permissions to its code signature. An ad-hoc signature changes with
+# every build, so each rebuild loses the permissions. Signing every build with the same certificate
+# keeps them. The certificate is only for this Mac: nobody else trusts it, and it can't be used to
+# distribute or notarize apps.
 #
 # Usage:   ./scripts/create-signing-cert.sh
 # Remove:  Keychain Access → search "MacQoL Local Signing" → delete the certificate and its key.
@@ -50,4 +50,4 @@ security import "$WORK/identity.p12" -k "$KEYCHAIN" -P "$P12_PASS" -T /usr/bin/c
 
 echo "Done: ./build.sh now signs with \"$NAME\"."
 echo "The next build may ask whether codesign may use the key; choose \"Always Allow\"."
-echo "Grant MacQoL Accessibility once more after installing that build; later rebuilds keep it."
+echo "Grant MacQoL its permissions once more after installing that build; later rebuilds keep them."

@@ -355,7 +355,7 @@ final class SettingsModel: ObservableObject {
             return Note(text: "Inactive: “\(feature)” is off in General", isProblem: false)
         }
         if action.needsAccessibility && !AXIsProcessTrusted() {
-            return Note(text: "Inactive until MacQoL has Accessibility permission", isProblem: true)
+            return Note(text: "Inactive until MacQoL has “\(AccessibilityHelper.permissionName)”", isProblem: true)
         }
         if registry.registrationFailed(for: action) {
             return Note(text: "Couldn’t register: another app may use this shortcut", isProblem: true)
@@ -837,7 +837,7 @@ private struct DiagnosticsSettingsView: View {
             if let d = model.diagnostics {
                 Section("Permissions") {
                     StatusRow(
-                        title: "Accessibility",
+                        title: AccessibilityHelper.permissionName,
                         state: d.accessibilityGranted ? .good : .bad,
                         detail: d.accessibilityGranted
                             ? "Granted"

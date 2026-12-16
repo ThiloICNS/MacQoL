@@ -39,8 +39,8 @@ if security find-identity -p codesigning 2>/dev/null | grep -qF "\"${SIGN_IDENTI
 else
     echo "Signing ${APP_BUNDLE} (ad-hoc)..."
     codesign --force --deep --sign - "${APP_BUNDLE}"
-    echo "Note: an ad-hoc signature changes with every build, so macOS asks for Accessibility again."
-    echo "      Run ./scripts/create-signing-cert.sh once to keep the permission across rebuilds."
+    echo "Note: an ad-hoc signature changes with every build, so MacQoL needs its permissions again."
+    echo "      Run ./scripts/create-signing-cert.sh once to keep them across rebuilds."
 fi
 
 echo "Done! App bundle ready at: $(pwd)/${APP_BUNDLE}"

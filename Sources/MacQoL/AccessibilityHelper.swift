@@ -54,6 +54,19 @@ final class AccessibilityHelper {
         _ = AXIsProcessTrustedWithOptions(options)
     }
 
+    /// What System Settings calls the permission behind `isTrusted`, for texts that send people there.
+    static let permissionName = permissionName(on: ProcessInfo.processInfo.operatingSystemVersion)
+
+    /// macOS 27 renamed "Accessibility", and 27.3 split it: what's called Accessibility there is only for
+    /// screen readers and the like.
+    static func permissionName(on macOS: OperatingSystemVersion) -> String {
+        switch (macOS.majorVersion, macOS.minorVersion) {
+        case (..<27, _): return "Accessibility"
+        case (27, ..<3): return "Device Control and Data Access"
+        default: return "System & App Protection Override"
+        }
+    }
+
     // MARK: - Coordinate Conversion (AppKit <-> Quartz)
 
     private static var primaryScreenHeight: CGFloat {

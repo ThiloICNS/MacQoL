@@ -85,8 +85,8 @@ All shortcuts below are the defaults; you can change or clear any of them in **S
 - **Excluded apps:** while an excluded app is in front, MacQoL's shortcuts and mouse and window features are off, so the app gets your keys and clicks unchanged. (An excluded app's own shortcut still brings it to the front, but can't take you back.) Copies made in an excluded app also stay out of the clipboard history (this can be switched off). Add apps in **Settings → Excluded Apps**, or use **Disable in ‹App›** in the menu for the app in front.
 
 ## Permissions
-- **Accessibility:** needed for the mouse and window features and for shortcuts that act on other apps (pasting, moving windows); those shortcuts stay inactive until it's granted, so their keys reach your apps unchanged. MacQoL only watches mouse events; it never sees what you type, because shortcuts are registered as system hot keys.
-- **Screen Recording:** text/QR code extraction, pins and the screen ruler capture the screen with macOS's `screencapture` tool; live pins capture one window with ScreenCaptureKit, for which macOS may ask again. If captures come back empty, check MacQoL under **Privacy & Security → Screen Recording**.
+- **Controlling other apps:** needed for the mouse and window features and for shortcuts that act on other apps (pasting, moving windows); those shortcuts stay inactive until it's granted, so their keys reach your apps unchanged. macOS calls it **System & App Protection Override** from 27.3 on, **Device Control and Data Access** on 27.0 to 27.2, and **Accessibility** before that; if you allowed it before updating, it stays allowed. macOS 27 warns about everything an app with this permission could do, such as reading your data and watching what you type. MacQoL uses it to find and move windows, to follow the mouse and to paste; it never sees what you type, because its shortcuts are registered as system hot keys.
+- **Screen Recording:** text/QR code extraction, pins and the screen ruler capture the screen with macOS's `screencapture` tool; live pins capture one window with ScreenCaptureKit, for which macOS may ask again. If captures come back empty, check MacQoL under **Privacy & Security → Screen & System Audio Recording** (just **Screen Recording** on older versions). If it isn't listed there, add it with **+**.
 - **Files & Folders (Desktop, Documents, Downloads):** pasting copied files from the clipboard history. The app you paste into can only open them if MacQoL may open them too, so macOS asks once per folder. If you refused, allow MacQoL under **Privacy & Security → Files & Folders**.
 
 ## Install
@@ -96,7 +96,9 @@ Download the zip from the [latest release](https://github.com/ThiloICNS/MacQoL/r
 
 1. Open MacQoL and dismiss the warning.
 2. Go to **System Settings → Privacy & Security**, scroll down to the line about MacQoL, and click **Open Anyway**. (On macOS 13 and 14, right-click MacQoL and choose **Open** instead.)
-3. When MacQoL asks for **Accessibility**, allow it (see Permissions).
+3. Let MacQoL control other apps, so it can move windows and paste (see [Permissions](#permissions)).
+   - **Up to macOS 27.2:** MacQoL asks you, and you allow it.
+   - **macOS 27.3 or later:** go to **System Settings → Privacy & Security → System & App Protection Override** (not **Accessibility**, which is for screen readers and the like), click **+** and choose MacQoL. Then pick the button that overrides the system protections and confirm the warnings. **Choose Apps** isn't enough, because MacQoL moves the windows of all your apps. [Apple explains the choice here](https://support.apple.com/149699).
 
 To update, quit MacQoL and replace it with the new one.
 
@@ -117,10 +119,10 @@ open /Applications/MacQoL.app
 
 `create-signing-cert.sh` adds a self-signed code-signing certificate, "MacQoL Local Signing", to your login keychain, and `build.sh` signs with it whenever it's there. Apple doesn't know it, so it can't replace a developer account. The first build after creating it may ask whether `codesign` may use the key: choose **Always Allow**.
 
-Without the certificate, builds are ad-hoc signed. macOS then treats every rebuild as a new app, so after each install you have to remove MacQoL under **Privacy & Security → Accessibility** and add it again. Switching to the certificate needs that one last time.
+Without the certificate, builds are ad-hoc signed. macOS then treats every rebuild as a new app, so after each install you have to remove MacQoL from the list under **Privacy & Security** where you allowed it (see [Permissions](#permissions)) and add it again. Switching to the certificate needs that one last time.
 
 ## Troubleshooting
 - **Something doesn't work:** **Settings → Diagnostics** shows MacQoL's permissions, whether its mouse and window features are running, and which shortcuts have a problem. **Copy Diagnostics** puts a report on the clipboard to paste into a bug report: those details, your macOS version, keyboard layout and displays, and MacQoL's log since it started. It holds no clipboard, note or screen contents; log lines about window shortcuts name the app that was in front.
 - **`Invalid manifest` with `Undefined symbols … PackageDescription.Package.__allocating_init`:** the Swift toolchain on that Mac is broken, not MacQoL. Its compiler and its package library come from different versions (often after an interrupted update), so every Swift package fails to build there. Point the command line at Xcode with `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`, or reinstall the Command Line Tools: `sudo rm -rf /Library/Developer/CommandLineTools`, then `xcode-select --install`. To check, build an empty package (`swift package init --type executable && swift build` in an empty folder): it fails the same way.
-- **MacQoL asks for Accessibility after every build:** run `./scripts/create-signing-cert.sh` once (see above).
+- **MacQoL loses its permissions with every build:** run `./scripts/create-signing-cert.sh` once (see above).
 - **A new build doesn't seem to take effect:** quit MacQoL before copying it to /Applications. If it's still running, `open` only brings the old copy to the front, and copying over a running app can get it killed. **Settings → Diagnostics** says so when the copy on disk is newer than the one running.

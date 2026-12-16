@@ -330,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusMenuItem.title = paused ? "MacQoL — Paused" : "MacQoL — Active"
             statusMenuItem.isEnabled = false
         } else {
-            statusMenuItem.title = "Grant Accessibility Permission…"
+            statusMenuItem.title = "Grant “\(AccessibilityHelper.permissionName)”…"
             statusMenuItem.isEnabled = true
         }
 
