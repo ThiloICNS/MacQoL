@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Shortcuts don't need Accessibility permission; the mouse features do (event tap)
         HotkeyManager.shared.start()
         startOrPollPermissions()
+        TextRecognitionWarmUp.shared.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

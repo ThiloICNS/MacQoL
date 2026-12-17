@@ -41,6 +41,23 @@ func spin(_ seconds: TimeInterval = 0.3) {
     RunLoop.main.run(until: Date().addingTimeInterval(seconds))
 }
 
+/// Reads the text and codes in a picture the way MacQoL does: in the background, while other things go on. On the main
+/// thread of a program that does nothing else, Vision sometimes never comes back (5 times in about 48,000 pictures, and
+/// not once in 80,000 otherwise).
+func readText(_ image: CGImage, scale: CGFloat) -> VisionReader.Result {
+    let timer = Timer.scheduledTimer(withTimeInterval: 0.45, repeats: true) { _ in }
+    defer { timer.invalidate() }
+    var result: VisionReader.Result?
+    DispatchQueue.global(qos: .userInitiated).async {
+        let read = try! VisionReader.read(image, scale: scale)
+        DispatchQueue.main.async { result = read }
+    }
+    while result == nil {
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.1))
+    }
+    return result!
+}
+
 /// A new, empty folder, gone when the group is done.
 func newFolder(_ name: String) -> URL {
     let folder = Isolation.folder.appendingPathComponent("folders/\(name)", isDirectory: true)

@@ -9,15 +9,18 @@ let groups: [(name: String, run: () -> Void)] = [
     ("Clipboard", testClipboard),
     ("Diagnostics", testDiagnostics),
     ("DropShelf", testDropShelf),
+    ("LargePictures", testLargePictures),
     ("Layouts", testLayouts),
     ("LivePins", testLivePins),
+    ("Messages", testMessages),
     ("MouseHook", testMouseHook),
     ("Permission", testPermission),
     ("Scratchpad", testScratchpad),
     ("ScreenTools", testScreenTools),
     ("Shortcuts", testShortcuts),
     ("Snapping", testSnapping),
-    ("TitleBar", testTitleBar)
+    ("TitleBar", testTitleBar),
+    ("WarmUp", testWarmUp)
 ]
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -68,7 +71,7 @@ func runInOwnProcess(_ name: String) -> Outcome {
     process.standardOutput = output
     process.standardError = try! FileHandle(forWritingTo: errors)
     try! process.run()
-    let started = Date(), limit: TimeInterval = 120
+    let started = Date(), limit: TimeInterval = 240 // The first time, that takes most of it on a slow Mac
     let stop = DispatchWorkItem { process.terminate() }
     DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: stop)
     let data = output.fileHandleForReading.readDataToEndOfFile()
@@ -78,7 +81,7 @@ func runInOwnProcess(_ name: String) -> Outcome {
     var outcome = Outcome(lines: String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init))
     let last = outcome.lines.last.map { ", after: \($0)" } ?? ""
     if process.terminationReason == .uncaughtSignal {
-        outcome.problem = (Date().timeIntervalSince(started) < limit ? "crashed" : "took over two minutes") + last
+        outcome.problem = (Date().timeIntervalSince(started) < limit ? "crashed" : "took over four minutes") + last
     } else if process.terminationStatus != 0, outcome.count("FAIL") == 0 {
         outcome.problem = "stopped early" + last
     } else if outcome.count("PASS") + outcome.count("FAIL") == 0 {

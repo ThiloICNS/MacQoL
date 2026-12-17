@@ -14,6 +14,8 @@ enum Log {
     static let apps = Logger(subsystem: subsystem, category: "apps")
     /// Live pins: sizes and why they stopped, never what they show.
     static let pins = Logger(subsystem: subsystem, category: "pins")
+    /// Text recognition: whether macOS has prepared it and how long that took, never what was read.
+    static let text = Logger(subsystem: subsystem, category: "text")
     /// Never names, paths or other clipboard contents: only counts, types and results.
     static let clipboard = Logger(subsystem: subsystem, category: "clipboard")
 }

@@ -14,33 +14,31 @@ enum VisionReader {
         var allCodesAreQR = true
     }
 
+    struct Line: Equatable {
+        let text: String
+        /// In pixels from the top left corner of the image.
+        let box: CGRect
+    }
+
     /// 2-D codes only: 1-D barcode detection can misfire on striped or tabular content, and a false hit
     /// must not get in the way of the text.
     static let codeSymbologies: [VNBarcodeSymbology] = [.qr, .aztec, .dataMatrix, .pdf417]
 
-    /// Blocking; call it off the main thread.
-    static func read(_ image: CGImage) throws -> Result {
-        let textRequest = VNRecognizeTextRequest()
-        textRequest.recognitionLevel = .accurate
-        textRequest.usesLanguageCorrection = true
-        textRequest.automaticallyDetectsLanguage = true
-
+    /// Blocking; call it off the main thread. `scale` is how many pixels of the image make a point.
+    static func read(_ image: CGImage, scale: CGFloat) throws -> Result {
         let codeRequest = VNDetectBarcodesRequest()
         codeRequest.symbologies = codeSymbologies
 
-        try VNImageRequestHandler(cgImage: image, options: [:]).perform([textRequest, codeRequest])
-
-        // Sort top-to-bottom (Vision's normalized Y has 0 at the bottom), then left-to-right
-        let sortedText = (textRequest.results ?? []).sorted { a, b in
-            let yDiff = abs(a.boundingBox.midY - b.boundingBox.midY)
-            if yDiff > 0.018 {
-                return a.boundingBox.midY > b.boundingBox.midY
-            }
-            return a.boundingBox.minX < b.boundingBox.minX
+        let lines: [Line]
+        if LargePictureReader.isNeeded(for: image, scale: scale) {
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([codeRequest]) // Finds them at any size
+            lines = try LargePictureReader(image: image, scale: scale).read()
+        } else {
+            let reader = LineReader(image: image, scale: scale)
+            lines = try reader.read(reader.bounds, size: scale, alongWith: [codeRequest]).map { Line(text: $0.text.string, box: $0.box) }
         }
-        let lines = sortedText.compactMap { $0.topCandidates(1).first?.string }
 
-        var result = Result(codes: [], lines: lines)
+        var result = Result(codes: [], lines: inReadingOrder(lines).map(\.text))
         for code in (codeRequest.results ?? []).sorted(by: { $0.boundingBox.midY > $1.boundingBox.midY }) {
             guard let payload = code.payloadStringValue, !payload.isEmpty, !result.codes.contains(payload) else {
                 continue
@@ -51,6 +49,19 @@ enum VisionReader {
             }
         }
         return result
+    }
+
+    /// Row by row from the top, and from left to right in a row: the lines whose middles are less than half a line apart.
+    static func inReadingOrder(_ lines: [Line]) -> [Line] {
+        var rows: [[Line]] = []
+        for line in lines.sorted(by: { $0.box.midY < $1.box.midY }) {
+            if let first = rows.last?.first, line.box.midY - first.box.midY < min(line.box.height, first.box.height) / 2 {
+                rows[rows.count - 1].append(line)
+            } else {
+                rows.append([line])
+            }
+        }
+        return rows.flatMap { row in row.sorted { $0.box.minX < $1.box.minX } }
     }
 
     /// What goes on the clipboard, and the confirmation message; nil if nothing was found.

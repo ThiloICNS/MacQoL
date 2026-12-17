@@ -44,13 +44,13 @@ private func testReading() {
     let qrImage = canvas(CGSize(width: CGFloat(code.width) + 160, height: CGFloat(code.height) + 160)) { ctx in
         ctx.draw(code, in: CGRect(x: 80, y: 80, width: code.width, height: code.height))
     }
-    let qrResult = try! VisionReader.read(qrImage)
+    let qrResult = readText(qrImage, scale: 2)
     check("QR: content read", qrResult.codes == [url] && qrResult.allCodesAreQR, "\(qrResult.codes)")
     let qrCopy = VisionReader.clipboardContent(for: qrResult)
     check("QR: link copied with a link message", qrCopy?.text == url && qrCopy?.message == "✓ Copied link from QR code", qrCopy?.message ?? "nil")
 
     let textImage = canvas(CGSize(width: 900, height: 260)) { drawText($0, ["Hello World", "Second line here"], x: 40, topY: 250) }
-    let textResult = try! VisionReader.read(textImage)
+    let textResult = readText(textImage, scale: 2)
     check("text only: no codes", textResult.codes.isEmpty)
     check("text only: both lines, in order", textResult.lines.map { $0.lowercased() } == ["hello world", "second line here"], "\(textResult.lines)")
     check("text only: copied as text", VisionReader.clipboardContent(for: textResult)?.message == "✓ Copied 2 lines (OCR)")
@@ -61,7 +61,7 @@ private func testReading() {
         for row in 0..<6 { ctx.fill(CGRect(x: 40, y: 40 + CGFloat(row) * 40, width: 820, height: 2)) }                       // table rules
         drawText(ctx, ["Q1   1.204   3.55", "Q2   1.377   3.61"], x: 60, topY: 260, size: 28)
     }
-    let tableResult = try! VisionReader.read(tableImage)
+    let tableResult = readText(tableImage, scale: 2)
     check("striped table: no code detected (2-D codes only)", tableResult.codes.isEmpty, "\(tableResult.codes)")
 
     let smallCode = qr("WIFI:S:Lab;T:WPA;P:secret;;", scale: 6)
@@ -69,7 +69,7 @@ private func testReading() {
         drawText(ctx, ["Meeting room 4", "Network: Lab", "Ask at the desk", "for the guest login", "Thanks!"], x: 40, topY: 500, size: 34)
         ctx.draw(smallCode, in: CGRect(x: 1300 - CGFloat(smallCode.width) - 60, y: 60, width: CGFloat(smallCode.width), height: CGFloat(smallCode.height)))
     }
-    let mixedResult = try! VisionReader.read(mixedImage)
+    let mixedResult = readText(mixedImage, scale: 2)
     let mixedCopy = VisionReader.clipboardContent(for: mixedResult)
     check("text plus QR: text kept, code appended", (mixedCopy?.text.hasPrefix("Meeting room 4") ?? false) && (mixedCopy?.text.hasSuffix("WIFI:S:Lab;T:WPA;P:secret;;") ?? false), "lines \(mixedResult.lines.count), codes \(mixedResult.codes.count)")
     check("text plus QR: message says both", mixedCopy?.message.hasSuffix("and a code") ?? false, mixedCopy?.message ?? "nil")

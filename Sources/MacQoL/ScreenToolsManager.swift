@@ -4,6 +4,8 @@ final class ScreenToolsManager {
     static let shared = ScreenToolsManager()
 
     private(set) var isCapturing = false
+    /// When text was extracted last, whatever came of it.
+    private(set) var lastExtraction: Date?
     private var captureStartAppKit: NSPoint?
     private var captureEndAppKit: NSPoint?
 
@@ -238,34 +240,51 @@ final class ScreenToolsManager {
 
     // MARK: - Vision OCR
 
-    private func recognizeAndCopyText(from image: NSImage, lacksPermission: Bool = false) {
+    static let stuckMessage = "Text recognition got stuck. Quit MacQoL and open it again"
+
+    /// Copies the text and codes in `image` and says how that went. Tests pass a pasteboard of their own, and a `read`
+    /// that takes as long as they like.
+    func recognizeAndCopyText(
+        from image: NSImage,
+        lacksPermission: Bool = false,
+        pasteboard: NSPasteboard = .general,
+        limit: TimeInterval = BackgroundReader.limit,
+        read: @escaping (_ image: CGImage, _ scale: CGFloat) throws -> VisionReader.Result = VisionReader.read
+    ) {
+        guard !BackgroundReader.shared.isStuck else {
+            HUDToast.show(Self.stuckMessage, duration: 4)
+            return
+        }
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             HUDToast.show("OCR failed to read image")
             return
         }
+        // A very narrow or low selection has more points than it should (see `pointSize`), but only in that direction
+        let scale = max(CGFloat(cgImage.width) / max(image.size.width, 1), CGFloat(cgImage.height) / max(image.size.height, 1))
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result: VisionReader.Result
+        // Usually takes 0.1 s, or a few seconds for a whole screen. But it can take up to a minute if macOS has to prepare
+        // its models first (see `TextRecognitionWarmUp`)
+        let reading = HUDToast.begin("Reading text…")
+        BackgroundReader.shared.read(at: .userInitiated, limit: limit) { () -> (text: String?, message: String, duration: TimeInterval) in
             do {
-                result = try VisionReader.read(cgImage)
-            } catch {
-                HUDToast.show("OCR error: \(error.localizedDescription)")
-                return
-            }
-            guard let content = VisionReader.clipboardContent(for: result) else {
-                if lacksPermission {
-                    HUDToast.show(ScreenRulerOverlay.permissionHint, duration: 3)
-                } else {
-                    HUDToast.show("No text or code found in selection")
+                if let content = VisionReader.clipboardContent(for: try read(cgImage, scale)) {
+                    return (content.text, content.message, 1.5)
                 }
+                return lacksPermission ? (nil, ScreenRulerOverlay.permissionHint, 3) : (nil, "No text or code found in selection", 1.5)
+            } catch {
+                return (nil, "OCR error: \(error.localizedDescription)", 1.5)
+            }
+        } completion: { outcome in
+            self.lastExtraction = Date()
+            guard let outcome else {
+                reading.end(with: Self.stuckMessage, duration: 4)
                 return
             }
-            DispatchQueue.main.async {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(content.text, forType: .string)
-                HUDToast.show(content.message)
+            if let text = outcome.text {
+                pasteboard.clearContents()
+                pasteboard.setString(text, forType: .string)
             }
+            reading.end(with: outcome.message, duration: outcome.duration)
         }
     }
 }

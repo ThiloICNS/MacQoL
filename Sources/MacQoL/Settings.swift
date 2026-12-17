@@ -40,6 +40,7 @@ final class Settings {
         static let shortcutPrefix = "shortcut."
         static let appPrefix = "app."
         static let layoutsForDisplays = "layoutsForDisplays"
+        static let textRecognitionBuild = "textRecognitionBuild"
     }
 
     private init() {
@@ -158,6 +159,13 @@ final class Settings {
             }
             didChange()
         }
+    }
+
+    /// The macOS build for which text recognition has been prepared (see `TextRecognitionWarmUp`). Not a setting, so
+    /// changing it isn't announced.
+    var textRecognitionBuild: String? {
+        get { defaults.string(forKey: Keys.textRecognitionBuild) }
+        set { defaults.set(newValue, forKey: Keys.textRecognitionBuild) }
     }
 
     // MARK: - Excluded apps
