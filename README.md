@@ -4,7 +4,7 @@
 
 Free and open source (MIT). Native Swift without dependencies, no account, and no network access: nothing you copy, capture or type leaves your Mac. "QoL" is for quality of life.
 
-**[Website](https://thiloicns.github.io/MacQoL/)** · **[Download](https://github.com/ThiloICNS/MacQoL/releases/latest)**
+**[Website](https://thiloicns.github.io/MacQoL/)** · **[Download](https://github.com/ThiloICNS/MacQoL/releases/latest)** · [![Mentioned in Awesome Mac](https://awesome.re/mentioned-badge.svg)](https://github.com/jaywcjlove/awesome-mac#menu-bar-tools)
 
 ![MacQoL's clipboard history, a shortcut per app, live pins, drop shelf and scratchpad](docs/overview.png)
 
