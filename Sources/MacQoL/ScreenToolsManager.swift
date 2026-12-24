@@ -46,7 +46,7 @@ final class ScreenToolsManager {
             guard let self, let capture else { return }
             let pin = PinnedScreenshotWindow(
                 image: capture.image,
-                initialAppKitOrigin: capture.selection?.origin,
+                initialAppKitOrigin: capture.origin,
                 pointSize: capture.pointSize,
                 source: capture.source
             )
@@ -89,9 +89,9 @@ final class ScreenToolsManager {
     private struct Capture {
         let image: NSImage
         let pointSize: CGSize
-        /// The selected area in AppKit coordinates. Nil if a window was clicked instead, or if MacQoL didn't
-        /// see the mouse (its event tap isn't running).
-        let selection: CGRect?
+        /// Where it was on screen: its lower left corner in AppKit coordinates. Nil if MacQoL didn't see the mouse
+        /// (its event tap isn't running).
+        let origin: CGPoint?
         /// The window it shows, if that can be followed live.
         let source: PinSource?
         /// MacQoL doesn't seem to be allowed to record the screen: the picture may show no more than the desktop.
@@ -184,7 +184,7 @@ final class ScreenToolsManager {
                         completion(Capture(
                             image: image,
                             pointSize: pointSize,
-                            selection: selection,
+                            origin: selection?.origin ?? clicked.map { AccessibilityHelper.quartzToAppKit($0.bounds).origin },
                             source: source,
                             lacksPermission: lacksPermission
                         ))

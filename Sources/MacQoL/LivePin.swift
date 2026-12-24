@@ -61,13 +61,18 @@ struct PinSource: Equatable {
         guard let index = windows.firstIndex(where: { $0.id == window.id }), windows[index].bounds == window.bounds else {
             return false
         }
+        return !isCovered(window.bounds, by: windows[..<index])
+    }
+
+    /// Whether `windows` cover more than a little of `area`.
+    static func isCovered(_ area: CGRect, by windows: some Sequence<Window>) -> Bool {
         // The Dock and the menu bar have windows as big as the screen, which are mostly empty
         let systemLayers = Int(CGWindowLevelForKey(.dockWindow))...Int(CGWindowLevelForKey(.statusWindow))
-        let covered = windows[..<index]
+        let covered = windows
             .filter { $0.alpha > 0 && !systemLayers.contains($0.layer) }
-            .map { $0.bounds.intersection(window.bounds) }
+            .map { $0.bounds.intersection(area) }
             .reduce(0) { $0 + ($1.isNull ? 0 : $1.width * $1.height) }
-        return covered < 0.05 * window.bounds.width * window.bounds.height
+        return covered >= 0.05 * area.width * area.height
     }
 
     /// Not the Dock, the menu bar or anything above them.
@@ -134,6 +139,16 @@ protocol PinFeed: AnyObject {
     func stop()
 }
 
+/// Delivers every picture of a pin's source while it's being scrolled.
+protocol PageFeed: AnyObject {
+    /// On a queue of its own, one after the other. While one is being looked at, others are left out.
+    var onPage: ((PageFrame) -> Void)? { get set }
+    /// No more pictures will come. On the main thread, and not after `stop`.
+    var onEnd: ((PinFeedEnd) -> Void)? { get set }
+    func start()
+    func stop()
+}
+
 enum PinFeeds {
     static var areSupported: Bool {
         if #available(macOS 14.0, *) {
@@ -144,7 +159,15 @@ enum PinFeeds {
 
     static func make(for source: PinSource) -> PinFeed? {
         if #available(macOS 14.0, *) {
-            return WindowFeed(source: source)
+            return WindowFeed(source: source, picturesPerSecond: 10, qos: .utility)
+        }
+        return nil
+    }
+
+    /// Fast enough for a page that flies by.
+    static func makePageFeed(for source: PinSource) -> PageFeed? {
+        if #available(macOS 14.0, *) {
+            return WindowFeed(source: source, picturesPerSecond: 60, qos: .userInitiated)
         }
         return nil
     }
@@ -152,15 +175,17 @@ enum PinFeeds {
 
 /// Follows one window with ScreenCaptureKit, also while other windows cover it.
 @available(macOS 14.0, *)
-final class WindowFeed: NSObject, PinFeed {
+final class WindowFeed: NSObject, PinFeed, PageFeed {
     var onPicture: ((CGImage) -> Void)?
+    /// Set before `start`. Then there's no `onPicture`.
+    var onPage: ((PageFrame) -> Void)?
     var onEnd: ((PinFeedEnd) -> Void)?
 
-    private static let picturesPerSecond: CMTimeScale = 10
     private static let maxRestarts = 3
 
     private let source: PinSource
-    private let pictureQueue = DispatchQueue(label: "com.local.MacQoL.livepin", qos: .utility)
+    private let picturesPerSecond: CMTimeScale
+    private let pictureQueue: DispatchQueue
     private var stream: SCStream?
     private var isOver = false
     /// How often it was started again since the last picture.
@@ -169,10 +194,14 @@ final class WindowFeed: NSObject, PinFeed {
     /// Picture queue only.
     private var hasLoggedPicture = false
     /// Picture queue only.
+    private var pageColors: CGColorSpace?
+    /// Picture queue only.
     private var pictures = WindowPicture.Series(inDarkMode: NSApplication.shared.isInDarkMode)
 
-    init(source: PinSource) {
+    init(source: PinSource, picturesPerSecond: CMTimeScale, qos: DispatchQoS) {
         self.source = source
+        self.picturesPerSecond = picturesPerSecond
+        pictureQueue = DispatchQueue(label: "com.local.MacQoL.livepin", qos: qos)
     }
 
     func start() {
@@ -215,7 +244,7 @@ final class WindowFeed: NSObject, PinFeed {
         configuration.width = max(1, Int((window.frame.width * scale).rounded()))
         configuration.height = max(1, Int((window.frame.height * scale).rounded()))
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: Self.picturesPerSecond)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: picturesPerSecond)
         configuration.queueDepth = 3
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
@@ -292,11 +321,15 @@ extension WindowFeed: SCStreamDelegate {
 @available(macOS 14.0, *)
 extension WindowFeed: SCStreamOutput {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, let frame = WindowFrame(sampleBuffer), let picture = frame.picture(of: source.part) else { return }
-        if !hasLoggedPicture {
-            hasLoggedPicture = true
-            Log.pins.notice("Live pin: first picture, \(frame.summary(of: self.source.part), privacy: .public)")
+        guard type == .screen, let frame = WindowFrame(sampleBuffer) else { return }
+        if let onPage {
+            pageColors = pageColors ?? frame.colorSpace
+            let isUsable = frame.withPage(of: source.part, colorSpace: pageColors, onPage)
+            logFirst(frame, isUsable ? "Long pin: first picture" : "Long pin: can't use this picture")
+            return
         }
+        guard let picture = frame.picture(of: source.part) else { return }
+        logFirst(frame, "Live pin: first picture")
         let solid = pictures.solid(picture) { found in
             Log.pins.notice("Live pin: \(found, privacy: .public)")
         }
@@ -305,6 +338,12 @@ extension WindowFeed: SCStreamOutput {
             self.restarts = 0
             self.onPicture?(solid)
         }
+    }
+
+    private func logFirst(_ frame: WindowFrame, _ what: String) {
+        guard !hasLoggedPicture else { return }
+        hasLoggedPicture = true
+        Log.pins.notice("\(what, privacy: .public), \(frame.summary(of: self.source.part), privacy: .public)")
     }
 }
 
@@ -351,6 +390,34 @@ struct WindowFrame {
         var whole: CGImage?
         guard VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &whole) == noErr, let whole else { return nil }
         return Self.cut(pixelRect(of: part), from: whole)
+    }
+
+    /// As in the pictures of live pins.
+    var colorSpace: CGColorSpace? {
+        var whole: CGImage?
+        VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &whole)
+        return whole?.colorSpace
+    }
+
+    /// Hands over the pixels of `part` of the window, without copying them. Returns false if that's not possible, for
+    /// example because the window doesn't show all of it any more.
+    func withPage(of part: CGRect, colorSpace: CGColorSpace?, _ use: (PageFrame) -> Void) -> Bool {
+        let rect = pixelRect(of: part)
+        guard CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_32BGRA,
+              CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels)).contains(rect),
+              CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else {
+            return false
+        }
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixels) else { return false }
+        let rowLength = CVPixelBufferGetBytesPerRow(pixels) / 4
+        use(PageFrame(
+            width: Int(rect.width), height: Int(rect.height), rowLength: rowLength,
+            pixels: UnsafePointer(base.assumingMemoryBound(to: UInt32.self)) + Int(rect.minY) * rowLength + Int(rect.minX),
+            colorSpace: colorSpace,
+            scale: contentScale * pixelsPerPoint
+        ))
+        return true
     }
 
     /// `rect` of `image` (pixels from its top left) as a picture of its own, which no longer holds on to

@@ -94,8 +94,13 @@ final class SmoothScroller {
     }
 
     private func postSmoothScroll(pixelY: Int32, pixelX: Int32, flags: CGEventFlags) {
+        Self.post(pixelY: pixelY, pixelX: pixelX, flags: flags, source: privateSource)
+    }
+
+    /// Scrolls what's under the mouse, as a trackpad would.
+    static func post(pixelY: Int32, pixelX: Int32, flags: CGEventFlags, source: CGEventSource?) {
         guard let event = CGEvent(
-            scrollWheelEvent2Source: privateSource,
+            scrollWheelEvent2Source: source,
             units: .pixel,
             wheelCount: 2,
             wheel1: pixelY,
@@ -105,7 +110,7 @@ final class SmoothScroller {
             return
         }
 
-        event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+        event.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
         // Always set flags explicitly (including empty []) on privateSource so pressing ⌘C/⌘W during
         // the momentum tail never inherits live HID .maskCommand ("zoom bomb").
         event.flags = flags

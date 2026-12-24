@@ -48,6 +48,9 @@ private final class PinnedPanel: NSPanel {
 }
 
 private final class PinContentView: NSView {
+    /// Which edges can be pulled at a point.
+    var edges: ((NSPoint) -> PinEdges)?
+    var onPull: ((PinEdges) -> Void)?
     var onScroll: ((NSEvent) -> Void)?
     var onDoubleClick: (() -> Void)?
     var onHoverChanged: ((Bool) -> Void)?
@@ -76,7 +79,7 @@ private final class PinContentView: NSView {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -90,9 +93,19 @@ private final class PinContentView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         onHoverChanged?(false)
+        NSCursor.arrow.set()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        (edges?(convert(event.locationInWindow, from: nil)) ?? []).cursor.set()
     }
 
     override func mouseDown(with event: NSEvent) {
+        // First: pulling twice in a row isn't a double-click
+        if let edges = edges?(convert(event.locationInWindow, from: nil)), !edges.isEmpty {
+            onPull?(edges)
+            return
+        }
         if event.clickCount == 2 {
             onDoubleClick?()
             return
@@ -116,22 +129,43 @@ final class PinnedScreenshotWindow: NSObject {
     let id = UUID()
     private let panel: PinnedPanel
     private var rootView: PinContentView!
-    /// What the pin shows, and what copying it and reading its text use.
+    /// What the pin shows, and what copying it and reading its text use. If the pin is longer than the screen, all of it.
     private(set) var image: NSImage {
-        didSet { imageView?.image = image }
+        didSet { imageView?.image = isLong ? nil : image }
     }
     private var imageView: NSImageView?
-    private let originalPointSize: CGSize
+    /// How big the pin is at 100%.
+    private var originalPointSize: CGSize
     private var currentScale: CGFloat = 1.0
     private var closeButton: NSButton!
+    /// Where copying it puts it.
+    var pasteboard = NSPasteboard.general
 
-    /// Where the pin was captured; nil if it can't be made live.
-    private let source: PinSource?
+    /// Where the pin was captured; nil if it can't be made live or longer.
+    private var source: PinSource?
     private let makeFeed: (PinSource) -> PinFeed?
     /// Set while the pin is live.
     private var feed: PinFeed?
     private var liveButton: NSButton?
     private var liveMenuItem: NSMenuItem?
+
+    private let longPins: LongPinSystem
+    /// Set while edges are being pulled.
+    private(set) var pull: PinPull?
+    /// How see-through the pin is when it isn't being pulled.
+    private var opacity: CGFloat = 1
+    private let grips = PinGrips()
+    private var content: PinContent
+    /// The window that the pin was made of, and which part of it can be on the pin without scrolling (points from its top
+    /// left).
+    private let windowID: CGWindowID?
+    private var windowShare: CGRect?
+    /// What was selected of it at first.
+    private let selection: CGRect
+    /// What has been seen of the window's page.
+    private var page: LongPinCapture?
+    /// Set if the picture is longer than the pin.
+    private var longView: LongPictureView?
 
     var onClose: ((UUID) -> Void)?
     var onCloseAll: (() -> Void)?
@@ -142,12 +176,20 @@ final class PinnedScreenshotWindow: NSObject {
         initialAppKitOrigin: CGPoint?,
         pointSize: CGSize,
         source: PinSource? = nil,
-        makeFeed: @escaping (PinSource) -> PinFeed? = PinFeeds.make
+        makeFeed: @escaping (PinSource) -> PinFeed? = PinFeeds.make,
+        longPins: LongPinSystem = .live
     ) {
         self.image = image
         self.originalPointSize = pointSize
         self.source = source
         self.makeFeed = makeFeed
+        self.longPins = longPins
+        windowID = source?.windowID
+        windowShare = source?.part
+        selection = source?.part ?? .zero
+        // Reaches beyond the window if the selection did
+        let corner = source.map { CGPoint(x: $0.part.minX - $0.placement.minX, y: $0.part.minY - $0.placement.minY) } ?? .zero
+        content = PinContent(picture: image.cgImage(forProposedRect: nil, context: nil, hints: nil), taken: CGRect(origin: corner, size: pointSize))
 
         let startOrigin: CGPoint
         if let origin = initialAppKitOrigin {
@@ -204,22 +246,30 @@ final class PinnedScreenshotWindow: NSObject {
         closeButton = makeHoverButton(symbol: "xmark", label: "Close", action: #selector(closeSelf))
         closeButton.setFrameOrigin(NSPoint(x: pointSize.width - 28, y: pointSize.height - 28))
         root.addSubview(closeButton)
-        // Narrower pins have no room for it; their context menu has it too
-        if source != nil, pointSize.width >= 60 {
+        if source != nil {
             let button = makeHoverButton(symbol: "livephoto", label: "Live", action: #selector(toggleLive))
             button.setFrameOrigin(NSPoint(x: pointSize.width - 54, y: pointSize.height - 28))
             root.addSubview(button)
             liveButton = button
         }
+        grips.frame = root.bounds
+        grips.autoresizingMask = [.width, .height]
+        grips.alphaValue = 0
+        root.addSubview(grips, positioned: .below, relativeTo: closeButton)
 
         root.onDoubleClick = { [weak self] in
             self?.closeSelf()
         }
         root.onHoverChanged = { [weak self] hovering in
+            guard let self, !self.isPulled else { return }
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.12
-                self?.closeButton.animator().alphaValue = hovering ? 1.0 : 0.0
-                self?.liveButton?.animator().alphaValue = hovering ? 1.0 : 0.0
+                self.closeButton.animator().alphaValue = hovering ? 1.0 : 0.0
+                self.liveButton?.animator().alphaValue = hovering ? 1.0 : 0.0
+                self.grips.animator().alphaValue = hovering ? 1.0 : 0.0
+                if !hovering {
+                    self.grips.highlighted = []
+                }
             }
         }
         root.onScroll = { [weak self] event in
@@ -233,6 +283,14 @@ final class PinnedScreenshotWindow: NSObject {
         }
         root.onMoved = { [weak self] in
             self?.yieldKeyFocus()
+        }
+        root.edges = { [weak self] point in
+            let edges = self?.edges(at: point) ?? []
+            self?.grips.highlighted = edges
+            return edges
+        }
+        root.onPull = { [weak self] edges in
+            self?.startPulling(edges)
         }
 
         root.menu = buildContextMenu()
@@ -272,7 +330,7 @@ final class PinnedScreenshotWindow: NSObject {
     func setLive(_ live: Bool) {
         guard live != isLive else { return }
         if live {
-            guard let source, let feed = makeFeed(source) else { return }
+            guard !isLong, !isPulled, let source, let feed = makeFeed(source) else { return }
             feed.onPicture = { [weak self] in
                 self?.show($0)
             }
@@ -299,6 +357,8 @@ final class PinnedScreenshotWindow: NSObject {
         if !fillsPin, let whole = Self.insert(picture, at: source.placement, into: image) {
             picture = whole
         }
+        content = PinContent(picture: picture, taken: content.area)
+        page = nil // It has changed since
         let rep = NSBitmapImageRep(cgImage: picture)
         rep.size = originalPointSize // Or a copy would be pasted twice as big from a Retina display
         let updated = NSImage(size: originalPointSize)
@@ -331,6 +391,10 @@ final class PinnedScreenshotWindow: NSObject {
         liveButton?.contentTintColor = isLive ? .systemRed : .white
         liveButton?.toolTip = isLive ? "Stop updating this pin" : "Keep this pin up to date (live)"
         liveMenuItem?.state = isLive ? .on : .off
+        // A long picture isn't what the window shows now. Narrow pins have no room for the button; the menu has it too
+        let isPossible = !isLong && source != nil
+        liveButton?.isHidden = !isPossible || isPulled || originalPointSize.width < 60
+        liveMenuItem?.isHidden = !isPossible
         updateBorderAppearance()
     }
 
@@ -363,7 +427,167 @@ final class PinnedScreenshotWindow: NSObject {
         }
     }
 
+    // MARK: - Pulling the edges
+
+    var isPulled: Bool {
+        pull != nil
+    }
+
+    var isLong: Bool {
+        longView != nil
+    }
+
+    /// What can be seen of its page.
+    var part: CGRect {
+        content.view
+    }
+
+    /// All that belongs to it.
+    var area: CGRect {
+        content.area
+    }
+
+    /// The edges at `point` that can be pulled.
+    func edges(at point: NSPoint) -> PinEdges {
+        isPulled ? [] : PinEdges(at: point, in: rootView.bounds)
+    }
+
+    /// Where on screen (AppKit coordinates) a part of a window is, with the window at `window` (Quartz).
+    static func area(of part: CGRect, in window: CGRect) -> NSRect {
+        AccessibilityHelper.quartzToAppKit(part.offsetBy(dx: window.minX, dy: window.minY))
+    }
+
+    /// Lets these edges follow the mouse until it's let go.
+    func startPulling(_ edges: PinEdges) {
+        guard !isPulled, !edges.isEmpty else { return }
+        var wasLive = false
+        pull = PinPull(edges, system: longPins, begin: { [weak self] in
+            guard let self, self.content.picture != nil else { return nil }
+            wasLive = self.isLive
+            self.setLive(false)
+            let start = self.pullStart
+            self.setHover(false)
+            edges.cursor.set()
+            self.panel.ignoresMouseEvents = true
+            // The stage shows the pin from now on, as soon as it's on screen
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                guard let self, let pull = self.pull else { return }
+                self.panel.alphaValue = 0
+                self.yieldKeyFocus()
+                pull.bringToFront()
+            }
+            return start
+        }, onEnd: { [weak self] end in
+            self?.endPulling(end, wasLive: wasLive)
+        })
+        opacity = panel.alphaValue
+    }
+
+    /// The pin as it is now, for pulling its edges.
+    private var pullStart: PinPull.Start {
+        var content = content, frame = panel.frame, zoom = currentScale, window: PinPull.Window?
+        if let longView, content.isLong {
+            // It may have been scrolled
+            let first = content.area.minY + longView.place / max(1, content.pixelsPerPoint)
+            content.view.origin.y = min(max(first.rounded(), content.area.minY), content.area.maxY - content.view.height)
+        }
+        if let id = windowID, let place = longPins.window(id)?.frame {
+            // A little beside its place counts, too, and so does a little zoom: that happens by accident
+            let area = Self.area(of: content.area, in: place), isHardlyZoomed = abs(currentScale - 1) < 0.05
+            let isBelow = page?.status.hasMoved != true && isHardlyZoomed && abs(frame.midX - area.midX) < 16 && abs(frame.midY - area.midY) < 16
+            if isBelow {
+                frame = area
+                zoom = 1
+            }
+            window = PinPull.Window(id: id, frame: place, isBelow: isBelow, selection: selection)
+        }
+        return PinPull.Start(frame: frame, zoom: zoom, content: content, window: window, page: page,
+                             opacity: panel.alphaValue, border: rootView.layer?.borderColor)
+    }
+
+    private func endPulling(_ end: PinPull.End, wasLive: Bool) {
+        pull = nil
+        switch end {
+        case .click:
+            panel.alphaValue = opacity
+            panel.ignoresMouseEvents = false
+            updateLiveControls()
+            if wasLive {
+                setLive(true)
+            }
+            panel.makeKey()
+        case .pulled(let new, let frame, let page):
+            let before = content
+            let scale = abs(frame.width - new.view.width) < 0.5 ? 1 : frame.width / new.view.width
+            if let page {
+                self.page = page
+                windowShare = page.source.part
+            }
+            content = new
+            currentScale = scale
+            originalPointSize = new.view.size
+            // What has been scrolled isn't where it was in the window
+            source = self.page?.status.hasMoved == true ? nil : window(for: new.area)
+            panel.setFrame(scale == 1 ? frame : frame.integral, display: true)
+            showContent()
+            panel.alphaValue = opacity
+            panel.ignoresMouseEvents = false
+            // The mouse may have left the pin meanwhile, or come back
+            setHover(NSMouseInRect(NSEvent.mouseLocation, panel.frame, false))
+            updateLiveControls()
+            panel.invalidateShadow()
+            Log.pins.notice("""
+                Pin pulled: \(Int(before.view.width))×\(Int(before.view.height)) → \(Int(new.view.width))×\(Int(new.view.height)) points, \
+                \(Int(new.area.height)) in all, \(page == nil ? "cut" : "captured", privacy: .public), \(self.pixelsWide)×\(self.pixelsHigh) px
+                """)
+            if wasLive {
+                setLive(true)
+            }
+        }
+    }
+
+    /// The window's share of an area, if the window still shows it where it was.
+    private func window(for area: CGRect) -> PinSource? {
+        guard let windowShare, case let shown = windowShare.intersection(area), shown.width > 0, shown.height > 0, let windowID else { return nil }
+        return PinSource(windowID: windowID, part: shown, placement: shown.offsetBy(dx: -area.minX, dy: -area.minY))
+    }
+
+    private func setHover(_ isHovering: Bool) {
+        for view in [closeButton, liveButton, grips] as [NSView?] {
+            view?.alphaValue = isHovering ? 1 : 0
+        }
+        if !isHovering {
+            grips.highlighted = []
+        }
+    }
+
+    private var pixelsWide: Int { image.representations.first?.pixelsWide ?? 0 }
+    private var pixelsHigh: Int { image.representations.first?.pixelsHigh ?? 0 }
+
+    /// Shows what belongs to the pin of the last picture that was taken.
+    private func showContent() {
+        guard let picture = content.cut(content.area) else { return }
+        longView?.removeFromSuperview()
+        longView = nil
+        if content.isLong {
+            let view = LongPictureView(frame: rootView.bounds, picture: picture, onModifiedScroll: { [weak self] in
+                self?.handleScroll($0)
+            })
+            view.autoresizingMask = [.width, .height]
+            view.place = (content.view.minY - content.area.minY) * content.pixelsPerPoint
+            rootView.addSubview(view, positioned: .below, relativeTo: grips)
+            longView = view
+        }
+        let rep = NSBitmapImageRep(cgImage: picture)
+        rep.size = content.area.size
+        let new = NSImage(size: rep.size)
+        new.addRepresentation(rep)
+        image = new
+    }
+
     @objc func closeSelf() {
+        pull?.cancel()
+        pull = nil
         setLive(false)
         panel.orderOut(nil)
         onClose?(id)
@@ -455,16 +679,42 @@ final class PinnedScreenshotWindow: NSObject {
     }
 
     @objc private func copyImage() {
+        guard !isLong else {
+            copyLongImage()
+            return
+        }
         let rep = (image.representations.first as? NSBitmapImageRep)
             ?? image.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0) }
         guard let rep, let png = rep.representation(using: .png, properties: [:]) else { return }
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setData(png, forType: .png)
+        pasteboard.clearContents()
+        pasteboard.setData(png, forType: .png)
         if let picture = rep.cgImage {
             Log.pins.notice("Pin copied\(self.isLive ? " (live)" : "", privacy: .public): \(WindowPicture.summary(of: picture), privacy: .public)")
         }
         HUDToast.show("✓ Pin copied to clipboard")
+        yieldKeyFocus()
+    }
+
+    /// Encoding a long picture can take a second, too long for the main thread.
+    private func copyLongImage() {
+        guard let picture = (image.representations.first as? NSBitmapImageRep)?.cgImage else { return }
+        let size = image.size
+        let copying = HUDToast.begin("Copying…")
+        DispatchQueue.global(qos: .userInitiated).async { [pasteboard] in
+            let rep = NSBitmapImageRep(cgImage: picture)
+            rep.size = size
+            let png = rep.representation(using: .png, properties: [:])
+            DispatchQueue.main.async {
+                guard let png else {
+                    copying.end(with: "Couldn't copy the pin")
+                    return
+                }
+                pasteboard.clearContents()
+                pasteboard.setData(png, forType: .png)
+                Log.pins.notice("Pin copied (long): \(picture.width)×\(picture.height) px, \(png.count) bytes")
+                copying.end(with: "✓ Pin copied to clipboard")
+            }
+        }
         yieldKeyFocus()
     }
 
